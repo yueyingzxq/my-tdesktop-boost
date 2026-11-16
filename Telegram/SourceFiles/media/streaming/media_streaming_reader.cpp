@@ -26,10 +26,6 @@ constexpr auto kMaxOnlyInHeader = 80 * kPartSize;
 constexpr auto kPartsOutsideFirstSliceGood = 8;
 constexpr auto kSlicesInMemory = 2;
 
-// 1 MB of parts are requested from cloud ahead of reading demand.
-constexpr auto kPreloadPartsAhead = 8;
-constexpr auto kDownloaderRequestsLimit = 4;
-
 using PartsMap = base::flat_map<uint32, QByteArray>;
 
 struct ParsedCacheEntry {
@@ -278,7 +274,7 @@ auto Reader::Slice::prepareFill(
 	result.ready = false;
 	const auto fromOffset = (from / kPartSize) * kPartSize;
 	const auto tillPart = (till + kPartSize - 1) / kPartSize;
-	const auto preloadAhead = Storage::DownloadBoostEnabled() ? 64 : kPreloadPartsAhead;
+	const auto preloadAhead = Storage::DownloadBoostStreamPreloadParts();
 	const auto preloadTillOffset = (tillPart + preloadAhead)
 		* kPartSize;
 
@@ -1074,7 +1070,7 @@ void Reader::pruneDoneDownloaderRequests() {
 }
 
 void Reader::sendDownloaderRequests() {
-	const auto limit = Storage::DownloadBoostEnabled() ? 32 : kDownloaderRequestsLimit;
+	const auto limit = Storage::DownloadBoostStreamRequestsLimit();
 	auto &&offsets = ranges::views::all(
 		_offsetsForDownloader
 	) | ranges::views::take(limit);

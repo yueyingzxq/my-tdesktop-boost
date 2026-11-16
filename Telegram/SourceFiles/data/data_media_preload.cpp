@@ -22,17 +22,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Data {
 namespace {
 
-constexpr auto kDefaultPreloadPrefix = 4 * 1024 * 1024;
-constexpr auto kBoostPreloadPrefix = 8 * 1024 * 1024;
-
 [[nodiscard]] int64 ChoosePreloadPrefix(not_null<DocumentData*> video) {
 	const auto result = video->videoPreloadPrefix();
 	if (result) {
 		return result;
 	}
-	const auto prefix = int64(Storage::DownloadBoostEnabled()
-		? kBoostPreloadPrefix
-		: kDefaultPreloadPrefix);
+	const auto prefix = Storage::DownloadBoostStreamPreloadPrefix();
 	return std::min(prefix, video->size);
 }
 
