@@ -23,12 +23,15 @@ namespace Storage {
 constexpr auto kDownloadPartSize = 128 * 1024;
 constexpr auto kMinBoostStreamThreads = 2;
 constexpr auto kMaxBoostStreamThreads = 16;
-constexpr auto kDefaultBoostStreamThreads = 16;
+constexpr auto kDefaultBoostStreamThreads = 6;
 
 [[nodiscard]] bool DownloadBoostEnabled();
 void SetDownloadBoostEnabled(bool enabled);
 [[nodiscard]] int DownloadBoostStreamThreads();
 void SetDownloadBoostStreamThreads(int threads);
+[[nodiscard]] int DownloadBoostStreamPreloadParts();
+[[nodiscard]] int DownloadBoostStreamRequestsLimit();
+[[nodiscard]] int64 DownloadBoostStreamPreloadPrefix();
 [[nodiscard]] int DownloadPartSize();
 
 class DownloadMtprotoTask;

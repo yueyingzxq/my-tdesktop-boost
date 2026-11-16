@@ -22,14 +22,14 @@ namespace Storage {
 base::options::toggle OptionDownloadBoost({
 	.id = "download-boost",
 	.name = "Network Boost",
-	.description = "开启后文件下载默认使用 16 通道与 1MB 分块拉满速率，媒体播放支持自定义 2~16 并发线程、8MB 激进预载与 120 秒长连接保活；关闭则为官方保守标准档 (2~8 通道)。",
+	.description = "开启后文件下载默认使用 16 通道与 1MB 分块拉满速率，媒体播放默认采用均衡 6 线程（可自由调节 2~16 线程，并按线程数联动缩放预缓冲、并发请求与预加载深度）及 45 秒长连接保活；关闭则为官方保守标准档。",
 	.defaultValue = true,
 });
 
 base::options::option<int> OptionDownloadBoostStreamThreads({
 	.id = "download-boost-stream-threads",
 	.name = "Playback Threads",
-	.description = "媒体在线播放与预载并发线程数 (2~16)；文件另存为下载默认始终使用 16 线程。",
+	.description = "媒体在线播放并发线程与缓冲档位 (2~16，默认均衡 6 线程)：同步控制流媒体并发连接数、前瞻缓冲深度与预加载量以平衡流畅度与发热；文件另存为下载始终满速 16 线程。",
 });
 
 bool DownloadBoostEnabled() {
@@ -52,6 +52,28 @@ void SetDownloadBoostStreamThreads(int threads) {
 		threads,
 		kMinBoostStreamThreads,
 		kMaxBoostStreamThreads));
+}
+
+int DownloadBoostStreamPreloadParts() {
+	if (!DownloadBoostEnabled()) {
+		return 8;
+	}
+	return std::clamp(DownloadBoostStreamThreads() * 4, 8, 64);
+}
+
+int DownloadBoostStreamRequestsLimit() {
+	if (!DownloadBoostEnabled()) {
+		return 4;
+	}
+	return std::clamp(DownloadBoostStreamThreads() * 2, 4, 32);
+}
+
+int64 DownloadBoostStreamPreloadPrefix() {
+	if (!DownloadBoostEnabled()) {
+		return int64(4 * 1024 * 1024);
+	}
+	return int64(std::clamp(DownloadBoostStreamThreads() / 2, 4, 8))
+		* int64(1024 * 1024);
 }
 
 int DownloadPartSize() {
@@ -80,7 +102,11 @@ int MaxWaitedInSession() {
 		: (32 * kDownloadPartSize);
 }
 
-constexpr auto kKillSessionTimeout = 120 * crl::time(1000);
+crl::time KillSessionTimeout() {
+	return DownloadBoostEnabled()
+		? (45 * crl::time(1000))
+		: (15 * crl::time(1000));
+}
 constexpr auto kMaxTrackedSessionRemoves = 64;
 constexpr auto kRetryAddSessionTimeout = 8 * crl::time(1000);
 constexpr auto kRetryAddSessionSuccesses = 3;
@@ -440,11 +466,12 @@ void DownloadManagerMtproto::removeSession(MTP::DcId dcId) {
 }
 
 void DownloadManagerMtproto::killSessionsSchedule(MTP::DcId dcId) {
+	const auto timeout = KillSessionTimeout();
 	if (!_killSessionsWhen.contains(dcId)) {
-		_killSessionsWhen.emplace(dcId, crl::now() + kKillSessionTimeout);
+		_killSessionsWhen.emplace(dcId, crl::now() + timeout);
 	}
 	if (!_killSessionsTimer.isActive()) {
-		_killSessionsTimer.callOnce(kKillSessionTimeout + 5);
+		_killSessionsTimer.callOnce(timeout + 5);
 	}
 }
 
@@ -457,7 +484,7 @@ void DownloadManagerMtproto::killSessionsCancel(MTP::DcId dcId) {
 
 void DownloadManagerMtproto::killSessions() {
 	const auto now = crl::now();
-	auto left = kKillSessionTimeout;
+	auto left = KillSessionTimeout();
 	for (auto i = begin(_killSessionsWhen); i != end(_killSessionsWhen); ) {
 		if (i->second <= now) {
 			killSessions(i->first);

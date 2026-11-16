@@ -646,6 +646,8 @@ private:
 	bool _windowed = false;
 
 	base::weak_ptr<Window::Controller> _openedFrom;
+	FullMsgId _openedItemId;
+	bool _skipFollowOnClose = false;
 	Main::Session *_session = nullptr;
 	rpl::lifetime _sessionLifetime;
 	PhotoData *_photo = nullptr;

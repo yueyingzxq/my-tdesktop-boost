@@ -1636,6 +1636,11 @@ void OverlayWidget::documentUpdated(not_null<DocumentData*> document) {
 }
 
 void OverlayWidget::changingMsgId(FullMsgId newId, MsgId oldId) {
+	if (_openedItemId
+		&& (_openedItemId.peer == newId.peer)
+		&& (_openedItemId.msg == oldId)) {
+		_openedItemId = newId;
+	}
 	if (_message && _message->fullId() == newId) {
 		refreshMediaViewer();
 	}
@@ -3158,8 +3163,32 @@ void OverlayWidget::close() {
 	if (isHidden()) {
 		return;
 	}
+	const auto followFullId = (!_skipFollowOnClose
+		&& _message
+		&& !_stories
+		&& _openedItemId
+		&& (_message->fullId() != _openedItemId)
+		&& _message->isRegular())
+		? _message->fullId()
+		: FullMsgId();
+	const auto followOriginId = _openedItemId;
+	const auto followSession = followFullId ? _session : nullptr;
+	const auto followWindow = followFullId ? findWindow() : nullptr;
+	_openedItemId = {};
 	hide();
 	_helper->clearState();
+	if (followFullId && followSession && followWindow) {
+		if (const auto item = followSession->data().message(followFullId)) {
+			auto params = Window::SectionShow(
+				Window::SectionShow::Way::ClearStack,
+				anim::type::instant,
+				anim::activation::background);
+			params.origin = Window::SectionShow::OriginMessage{
+				followOriginId,
+			};
+			followWindow->showMessage(item, params);
+		}
+	}
 }
 
 void OverlayWidget::minimize() {
@@ -3296,6 +3325,10 @@ void OverlayWidget::subscribeToScreenGeometry() {
 
 void OverlayWidget::toMessage() {
 	if (const auto item = _message) {
+		_skipFollowOnClose = true;
+		const auto reset = gsl::finally([&] {
+			_skipFollowOnClose = false;
+		});
 		close();
 		if (const auto window = findWindow()) {
 			window->showMessage(item);
@@ -4568,20 +4601,24 @@ void OverlayWidget::show(OpenRequest request) {
 		setSession(&photo->session());
 
 		if (story) {
+			_openedItemId = {};
 			setContext(StoriesContext{
 				story->peer(),
 				story->id(),
 				request.storiesContext(),
 			});
 		} else if (contextPeer) {
+			_openedItemId = {};
 			setContext(contextPeer);
 		} else if (contextItem) {
+			_openedItemId = contextItem->fullId();
 			setContext(ItemContext{
 				contextItem,
 				contextTopicRootId,
 				contextMonoforumPeerId,
 			});
 		} else {
+			_openedItemId = {};
 			setContext(v::null);
 		}
 
@@ -4600,18 +4637,21 @@ void OverlayWidget::show(OpenRequest request) {
 			: &call->session());
 
 		if (story) {
+			_openedItemId = {};
 			setContext(StoriesContext{
 				story->peer(),
 				story->id(),
 				request.storiesContext(),
 			});
 		} else if (contextItem) {
+			_openedItemId = contextItem->fullId();
 			setContext(ItemContext{
 				contextItem,
 				contextTopicRootId,
 				contextMonoforumPeerId,
 			});
 		} else {
+			_openedItemId = {};
 			setContext(v::null);
 		}
 
@@ -7974,6 +8014,7 @@ void OverlayWidget::setSession(not_null<Main::Session*> session) {
 			setContext(v::null);
 			updateControls();
 		} else {
+			_openedItemId = {};
 			close();
 			clearSession();
 		}
@@ -8994,6 +9035,7 @@ Window::SessionController *OverlayWidget::findWindow(bool switchTo) const {
 // #TODO unite and check
 void OverlayWidget::clearBeforeHide() {
 	checkSingleViewMediaBurn();
+	_openedItemId = {};
 	_message = nullptr;
 	_sharedMedia = nullptr;
 	_sharedMediaData = std::nullopt;
