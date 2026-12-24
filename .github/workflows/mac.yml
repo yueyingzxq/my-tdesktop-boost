@@ -158,59 +158,76 @@ jobs:
       - name: Rust libraries.
         if: steps.cache-tdesktop-rust.outputs.cache-hit != 'true'
         run: |
+          set -ex
           cd "$LibrariesPath"
 
+          rm -rf rust-patches tlottie wallet-engine tinyasr tinylid tmath tmarkdown tdesktop_rust
+
+          echo "::group::Clone rust-patches"
           git init rust-patches
           cd rust-patches
           git remote add origin "$GIT/desktop-app/patches.git"
           git fetch --depth=1 origin "$RUST_PATCHES"
           git reset --hard FETCH_HEAD
           cd "$LibrariesPath"
+          echo "::endgroup::"
 
+          echo "::group::Clone tlottie"
           git init tlottie
           cd tlottie
           git remote add origin "$GIT/dkaraush/tlottie.git"
           git fetch --depth=1 origin "$TLOTTIE"
           git reset --hard FETCH_HEAD
           cd "$LibrariesPath"
+          echo "::endgroup::"
 
+          echo "::group::Clone wallet-engine"
           export GIT_LFS_SKIP_SMUDGE=1
           git init wallet-engine
           cd wallet-engine
           git remote add origin "$GIT/i582/wallet-engine.git"
           git fetch --depth=1 origin "$WALLET_ENGINE"
-          git reset --hard FETCH_HEAD
+          git -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false checkout -f FETCH_HEAD
           git apply ../rust-patches/wallet-engine.patch
           cd "$LibrariesPath"
+          echo "::endgroup::"
 
+          echo "::group::Clone tinyasr"
           git init tinyasr
           cd tinyasr
           git remote add origin "$GIT/dkaraush/tinyasr.git"
           git sparse-checkout set --cone include src
           git fetch --depth=1 --filter=blob:none origin "$TINYASR"
-          git checkout FETCH_HEAD
+          git -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false checkout -f FETCH_HEAD
           cd "$LibrariesPath"
+          echo "::endgroup::"
 
+          echo "::group::Clone tinylid"
           git init tinylid
           cd tinylid
           git remote add origin "$GIT/dkaraush/tinylid.git"
           git fetch --depth=1 origin "$TINYLID"
           git reset --hard FETCH_HEAD
           cd "$LibrariesPath"
+          echo "::endgroup::"
 
+          echo "::group::Clone tmath"
           git init tmath
           cd tmath
           git remote add origin "$GIT/desktop-app/tmath.git"
           git fetch --depth=1 origin "$TMATH"
           git reset --hard FETCH_HEAD
           cd "$LibrariesPath"
+          echo "::endgroup::"
 
+          echo "::group::Clone tmarkdown"
           git init tmarkdown
           cd tmarkdown
           git remote add origin "$GIT/desktop-app/tmarkdown.git"
           git fetch --depth=1 origin "$TMARKDOWN"
           git reset --hard FETCH_HEAD
           cd "$LibrariesPath"
+          echo "::endgroup::"
 
           cargo new --lib --vcs none tdesktop_rust
           cd tdesktop_rust
