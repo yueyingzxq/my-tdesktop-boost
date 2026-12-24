@@ -1,4 +1,5 @@
 name: MacOS.
+# Build and release macOS Telegram.app (Telegram v7.5.4 + Boost)
 
 on:
   workflow_dispatch:
@@ -72,15 +73,22 @@ jobs:
       CMAKE_GENERATOR: "Ninja"
       CMAKE_BUILD_TYPE: "Debug"
       CMAKE_BUILD_PARALLEL_LEVEL: ""
-      CMAKE_PREFIX_PATH: "/opt/homebrew/opt/ffmpeg@6:/opt/homebrew/opt/openal-soft"
+      CMAKE_PREFIX_PATH: "/opt/homebrew/opt/ffmpeg@6:/opt/homebrew/opt/openal-soft:/opt/homebrew/opt/dav1d:/opt/homebrew/opt/xxhash"
       TDE2E: "51743dfd01dff6179e2d8f7095729caa4e2222e9"
       TLOTTIE: "92df98dc209bc39b1e567ec74a8c86a0af5239de"
-      WALLET_ENGINE: "e59e0d89d7ee90c388bf36e3334c5b276f396697"
-      RUST_PATCHES: "aec474953ff7ee9b6e4cd9b8658288ea86d124f3"
+      WALLET_ENGINE: "e59e0d89d7ee90c388bf36e3334c51b276f396697"
+      TINYASR: "bd8e59900de75a18ce1dc0041d6afb703a53c117"
+      TINYLID: "dc720ee2289ff0cbf5959a888294be1b928ac072"
+      TMATH: "07d318749f99f6fb876d94191fb816595eb32eb3"
+      TMARKDOWN: "dd7cf4866be733acc1e22becc257143f4720c198"
+      RUST_PATCHES: "cd9c2782daac50d674a02c696dae4d257a1ea4b2"
+      WEBRTC: "b0f60203a4348eb4062346a18276170a499f9234"
+      RNNOISE: "d8ea2b0"
       RUST_TOOLCHAIN: "1.96.1"
+      CARGO_INCREMENTAL: "0"
       UPLOAD_ARTIFACT: "true"
       ONLY_CACHE: "false"
-      MANUAL_CACHING: "1"
+      MANUAL_CACHING: "2"
       AUTO_CACHING: "1"
 
     steps:
@@ -88,14 +96,14 @@ jobs:
         run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
 
       - name: Clone.
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
           path: ${{ env.REPO_NAME }}
 
       - name: First set up.
         run: |
-          libs="ada-url ffmpeg@6 jpeg-xl libavif libheif minizip openal-soft openh264 openssl opus qtbase qtimageformats qtshadertools qtsvg xz"
+          libs="ada-url dav1d ffmpeg@6 jpeg-xl libavif libheif minizip openal-soft openh264 openssl opus qtbase qtimageformats qtshadertools qtsvg xxhash xz"
           export HOMEBREW_NO_AUTO_UPDATE=1
           export HOMEBREW_NO_INSTALL_CLEANUP=1
           brew install autoconf automake boost cmake libtool ninja pkg-config python $libs
@@ -117,25 +125,40 @@ jobs:
           echo "MACOSX_DEPLOYMENT_TARGET=$TARGET" >> $GITHUB_ENV
           echo "LibrariesPath=`pwd`" >> $GITHUB_ENV
 
-          echo "RNNOISE=`curl -sSL --header 'Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}' https://api.github.com/repos/xiph/rnnoise/git/refs/heads/master | jq -r .object.sha`" >> $GITHUB_ENV
-          echo "WEBRTC=`curl -sSL --header 'Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}' https://api.github.com/repos/desktop-app/tg_owt/git/refs/heads/master | jq -r .object.sha`" >> $GITHUB_ENV
+      - name: Rust toolchain cache.
+        id: cache-rustup
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}/rustup
+            ${{ env.LibrariesPath }}/cargo
+          key: ${{ runner.OS }}-rustup-${{ env.RUST_TOOLCHAIN }}-${{ env.CACHE_KEY }}
+
+      - name: Setup Rust toolchain.
+        run: |
+          export RUSTUP_HOME="$LibrariesPath/rustup"
+          export CARGO_HOME="$LibrariesPath/cargo"
+          if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup-init.sh
+            sh rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN"
+            rm -f rustup-init.sh
+          fi
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> $GITHUB_ENV
+          echo "CARGO_HOME=$CARGO_HOME" >> $GITHUB_ENV
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> $GITHUB_ENV
+          echo "$CARGO_HOME/bin" >> $GITHUB_PATH
 
       - name: Rust libraries cache.
         id: cache-tdesktop-rust
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.LibrariesPath }}/local/tdesktop_rust
-          key: ${{ runner.OS }}-tdesktop-rust-${{ env.TLOTTIE }}-${{ env.WALLET_ENGINE }}-${{ env.RUST_PATCHES }}-${{ env.RUST_TOOLCHAIN }}-${{ env.CACHE_KEY }}
+          key: ${{ runner.OS }}-tdesktop-rust-${{ env.TLOTTIE }}-${{ env.WALLET_ENGINE }}-${{ env.TINYASR }}-${{ env.TINYLID }}-${{ env.TMATH }}-${{ env.TMARKDOWN }}-${{ env.RUST_PATCHES }}-${{ env.RUST_TOOLCHAIN }}-${{ env.CACHE_KEY }}
+
       - name: Rust libraries.
         if: steps.cache-tdesktop-rust.outputs.cache-hit != 'true'
         run: |
           cd "$LibrariesPath"
-          export RUSTUP_HOME="$LibrariesPath/rustup"
-          export CARGO_HOME="$LibrariesPath/cargo"
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup-init.sh
-          sh rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN"
-          export RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN"
-          export PATH="$CARGO_HOME/bin:$PATH"
 
           git init rust-patches
           cd rust-patches
@@ -160,29 +183,78 @@ jobs:
           git apply ../rust-patches/wallet-engine.patch
           cd "$LibrariesPath"
 
+          git init tinyasr
+          cd tinyasr
+          git remote add origin "$GIT/dkaraush/tinyasr.git"
+          git sparse-checkout set --cone include src
+          git fetch --depth=1 --filter=blob:none origin "$TINYASR"
+          git checkout FETCH_HEAD
+          cd "$LibrariesPath"
+
+          git init tinylid
+          cd tinylid
+          git remote add origin "$GIT/dkaraush/tinylid.git"
+          git fetch --depth=1 origin "$TINYLID"
+          git reset --hard FETCH_HEAD
+          cd "$LibrariesPath"
+
+          git init tmath
+          cd tmath
+          git remote add origin "$GIT/desktop-app/tmath.git"
+          git fetch --depth=1 origin "$TMATH"
+          git reset --hard FETCH_HEAD
+          cd "$LibrariesPath"
+
+          git init tmarkdown
+          cd tmarkdown
+          git remote add origin "$GIT/desktop-app/tmarkdown.git"
+          git fetch --depth=1 origin "$TMARKDOWN"
+          git reset --hard FETCH_HEAD
+          cd "$LibrariesPath"
+
           cargo new --lib --vcs none tdesktop_rust
           cd tdesktop_rust
-          printf 'pub use ::tlottie;\npub use ::wallet_engine;\n' > src/lib.rs
-          cargo add --path ../tlottie --features c-api
-          cargo add --path ../wallet-engine
-          cargo rustc --lib --release \
+          printf 'pub use ::tlottie;\npub use ::wallet_engine;\npub use ::tinyasr;\npub use ::tinylid;\npub use ::tmath_c;\npub use ::tmarkdown_c;\n' > src/lib.rs
+          cp ../rust-patches/tdesktop_rust/Cargo.toml ../rust-patches/tdesktop_rust/Cargo.lock .
+          cargo rustc --locked --lib --release \
             --crate-type staticlib --crate-type cdylib \
             --config "profile.release.opt-level='z'" \
             --config "profile.release.lto='thin'" \
             --config "profile.release.codegen-units=1" \
             --config "profile.release.panic='unwind'" \
             --config "profile.release.package.tlottie.opt-level=3" \
+            --config "profile.release.package.tinyasr.opt-level=3" \
+            --config "profile.release.package.tinylid.opt-level=3" \
+            --config "profile.release.package.tmath.opt-level=3" \
+            --config "profile.release.package.tmarkdown.opt-level=3" \
+            --config "profile.release.build-override.strip=false" \
             -- --print native-static-libs
-          install -d "$LibrariesPath/local/tdesktop_rust/lib" "$LibrariesPath/local/tdesktop_rust/include/tlottie" "$LibrariesPath/local/tdesktop_rust/include/wallet_engine"
+
+          install -d \
+            "$LibrariesPath/local/tdesktop_rust/lib" \
+            "$LibrariesPath/local/tdesktop_rust/include/tlottie" \
+            "$LibrariesPath/local/tdesktop_rust/include/wallet_engine" \
+            "$LibrariesPath/local/tdesktop_rust/include/tinyasr" \
+            "$LibrariesPath/local/tdesktop_rust/include/tinylid" \
+            "$LibrariesPath/local/tdesktop_rust/include/tmath" \
+            "$LibrariesPath/local/tdesktop_rust/include/tmarkdown" \
+            "$LibrariesPath/local/tdesktop_rust/src/wallet_engine"
           install -m 644 target/release/libtdesktop_rust.a "$LibrariesPath/local/tdesktop_rust/lib/libtdesktop_rust.a"
           install -m 644 ../tlottie/include/tlottie.h "$LibrariesPath/local/tdesktop_rust/include/tlottie/tlottie.h"
+          install -m 644 ../tinyasr/include/tinyasr.h "$LibrariesPath/local/tdesktop_rust/include/tinyasr/tinyasr.h"
+          install -m 644 ../tinylid/include/tinylid.h "$LibrariesPath/local/tdesktop_rust/include/tinylid/tinylid.h"
+          install -m 644 ../tmath/include/tmath.h "$LibrariesPath/local/tdesktop_rust/include/tmath/tmath.h"
+          cp -R ../tmath/replay/. "$LibrariesPath/local/tdesktop_rust/include/tmath/"
+          install -m 644 ../tmarkdown/include/tmarkdown.h "$LibrariesPath/local/tdesktop_rust/include/tmarkdown/tmarkdown.h"
           cargo run --manifest-path ../wallet-engine/bindgen/cpp/bindgen/Cargo.toml --locked -- \
             --library --out-dir "$LibrariesPath/local/tdesktop_rust/include/wallet_engine" \
             target/release/libtdesktop_rust.dylib
+          mv "$LibrariesPath/local/tdesktop_rust/include/wallet_engine/wallet_engine.cpp" \
+            "$LibrariesPath/local/tdesktop_rust/src/wallet_engine/wallet_engine.cpp"
 
       - name: RNNoise cache.
         id: cache-rnnoise
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.LibrariesPath }}/local/rnnoise
           key: ${{ runner.OS }}-rnnoise-${{ env.RNNOISE }}-${{ env.CACHE_KEY }}
@@ -191,8 +263,11 @@ jobs:
         run: |
           cd $LibrariesPath
 
-          git clone --depth=1 $GIT/xiph/rnnoise.git
+          git init rnnoise
           cd rnnoise
+          git remote add origin $GIT/xiph/rnnoise.git
+          git fetch --depth=1 origin $RNNOISE
+          git reset --hard FETCH_HEAD
           ./autogen.sh
           ./configure --prefix=$LibrariesPath/local/rnnoise --disable-examples --disable-doc
           make -j$(sysctl -n hw.logicalcpu)
@@ -200,7 +275,7 @@ jobs:
 
       - name: WebRTC cache.
         id: cache-webrtc
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.LibrariesPath }}/local/tg_owt
           key: ${{ runner.OS }}-webrtc-${{ env.WEBRTC }}-${{ env.CACHE_KEY }}
@@ -209,16 +284,22 @@ jobs:
         run: |
           cd $LibrariesPath
 
-          git clone --depth=1 --recursive --shallow-submodules $GIT/desktop-app/tg_owt.git
+          git init tg_owt
           cd tg_owt
+          git remote add origin $GIT/desktop-app/tg_owt.git
+          git fetch --depth=1 origin $WEBRTC
+          git reset --hard FETCH_HEAD
+          git submodule update --init --recursive --depth=1
 
-          cmake -Bbuild . -DCMAKE_INSTALL_PREFIX=$LibrariesPath/local/tg_owt
+          cmake -Bbuild . \
+            -DCMAKE_INSTALL_PREFIX=$LibrariesPath/local/tg_owt \
+            -DTG_OWT_DAV1D_INCLUDE_PATH=/opt/homebrew/opt/dav1d/include
           cmake --build build --parallel
           cmake --install build
 
       - name: TDE2E cache.
         id: cache-tde2e
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.LibrariesPath }}/local/tde2e
           key: ${{ runner.OS }}-tde2e-${{ env.TDE2E }}-${{ env.CACHE_KEY }}
@@ -258,11 +339,13 @@ jobs:
 
           cmake --build build --target Telegram --parallel
           macdeployqt build/Telegram.app || true
-          codesign --force --deep -s - build/Telegram.app || true
+          # Re-sign Qt frameworks/plugins and main bundle without --deep so Contents/Helpers/TelegramWidgetHelper keeps its CMake cdhash
+          find build/Telegram.app/Contents/Frameworks build/Telegram.app/Contents/PlugIns -type f \( -perm -111 -o -name '*.dylib' \) -exec codesign --force -s - {} + 2>/dev/null || true
+          codesign --force -s - build/Telegram.app || true
 
       - name: Upload cmake logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cmake-error-logs
           path: |
@@ -278,7 +361,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent $REPO_NAME/build/Telegram.app artifact/Telegram_macOS.zip
           cp -R $REPO_NAME/build/Telegram.app artifact/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: env.UPLOAD_ARTIFACT == 'true'
         name: Upload artifact.
         with:
@@ -293,21 +376,23 @@ jobs:
           tag_name: latest-boost
           name: Telegram Desktop Boost (Latest)
           body: |
-            ## 🚀 Telegram Desktop Boost 极速增强版
+            ## 🚀 Telegram Desktop Boost 极速增强版 (基于官方 v7.5.4)
             * **构建分支**: `${{ github.ref_name }}`
             * **提交哈希**: `${{ github.sha }}`
+            * **同步底层**: 同步官方 Telegram Desktop `v7.5.4`（修复长连接断开后聊天记录不同步 / `getDifference` 丢失与睡眠恢复重连问题）
 
             ### 🌟 核心功能特性与开关位置
 
-            #### 1. ⚡ Network Boost（16 通道并发与极限下载加速）
-            * **文件下载（另存为）**：开启 1MB 超大分片 + 16 通道并发，默认拉满物理带宽；
-            * **视频在线播放**：128KB 规范切片 + 8MB 激进预读缓冲 + 32 切片并发流水线，**Playback Threads 滑块支持 2~16 线程自由调节**，兼顾 4K 秒播与节点稳定性；
-            * **长连接保活**：120 秒 Keep-Alive 热连接，免去频繁重新握手延迟。
-            * **开关位置**：`设置 (Settings) -> 高级 (Advanced) -> 数据与存储 (Data and storage) -> Network Boost / Playback Threads`（默认开启，16 线程）。
+            #### 1. ⚡ Network Boost（发热/性能平衡与并发加速）
+            * **文件下载（另存为）**：开启 1MB 超大分片 + 16 通道并发，默认拉满下载带宽；
+            * **视频在线播放**：`Playback Threads` 滑块支持 2~16 线程自由调节，**默认 6 线程**（并发数、预读内存与长连接保活随线程数自动联动，兼顾流畅播放与笔记本低发热/低功耗）；
+            * **连接保活**：默认 45 秒 Keep-Alive 热连接（随线程数在 30~120 秒动态调节），告别长期空转发热。
+            * **开关位置**：`设置 (Settings) -> 高级 (Advanced) -> 数据与存储 (Data and storage) -> Network Boost / Playback Threads`。
 
-            #### 2. 🎬 自动连续播放与沉浸全屏
+            #### 2. 🎬 自动连续播放、沉浸全屏与位置跟随
             * 视频播放完毕后自动无缝衔接下一个媒体，切换后 1 秒自动平滑淡出隐藏进度条；
             * 支持快捷键 `F` 一键全屏（图片与视频均支持）；
+            * **退出看图/全屏自动跟随**：连续自动播放多个视频或翻看多张图片后退出播放器时，聊天列表自动定位到当前正在查看的消息位置；
             * 手动 `Ctrl + 右键` 切换时，图片保持全屏展示，切换回视频后进度条自动隐藏。
             * **开关位置**：内置播放器控制条右侧的 **YouTube 风格滑动开关**（可随时开启/关闭）。
 
@@ -315,7 +400,11 @@ jobs:
             * 无论全屏或窗口模式下观看视频，右键点击“转发”时，底层视频持续流畅播放；
             * 转发面板在视频上方浮层弹出，选择目标发送后自动关闭，观影与分享两不耽误。
 
-            #### 4. 🔄 软件内一键原生自动更新
+            #### 4. 📌 本地无限置顶会话（Unlimited Local Pinned Chats）
+            * **突破云端 5 个置顶限制**：支持在本地无限置顶任意私聊/群组/频道与文件夹会话，配置保存在 `tdata` 中持久保留（不受云端配额限制）。
+            * **开关位置**：`设置 (Settings) -> 高级 (Advanced) -> Unlimited local pinned chats`。
+
+            #### 5. 🔄 软件内一键原生自动更新
             * 自动检测专属 GitHub Release 最新版本；
             * 有新版本发布时，聊天列表顶部自动弹出绿色 **`Update Telegram`** 提示，点击即可毫秒级热替换重启完成升级；
             * Windows 用户亦可随时在安装目录下双击运行 **`一键更新.bat`** 快速同步最新版本。

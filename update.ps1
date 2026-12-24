@@ -236,11 +236,11 @@ function Test-FileUnlocked {
     }
 }
 
-# 辅助函数：获取当前安装目录下运行中的 Telegram / Updater 进程
+# 辅助函数：获取当前安装目录下运行中的 Telegram / Updater / TelegramWidgetHelper 进程
 function Get-InstallDirProcesses {
     param([string]$TargetDir)
     $normalizedDir = [System.IO.Path]::GetFullPath($TargetDir).TrimEnd('\') + '\'
-    $all = Get-Process -Name "Telegram", "Updater" -ErrorAction SilentlyContinue
+    $all = Get-Process -Name "Telegram", "Updater", "TelegramWidgetHelper" -ErrorAction SilentlyContinue
     if (-not $all) {
         return @()
     }
@@ -263,6 +263,7 @@ function Stop-TelegramProcessesAndWait {
         [int]$TimeoutSeconds = 15
     )
     $updaterExe = Join-Path $TargetDir "Updater.exe"
+    $helperExe = Join-Path $TargetDir "modules\x64\TelegramWidgetHelper.exe"
     $procs = Get-InstallDirProcesses -TargetDir $TargetDir
     $hadProcs = ($procs.Count -gt 0)
     if ($hadProcs) {
@@ -282,7 +283,8 @@ function Stop-TelegramProcessesAndWait {
         }
         $exeUnlocked = Test-FileUnlocked -FilePath $TargetExe
         $updUnlocked = Test-FileUnlocked -FilePath $updaterExe
-        if (-not $remaining -and $exeUnlocked -and $updUnlocked) {
+        $hlpUnlocked = Test-FileUnlocked -FilePath $helperExe
+        if (-not $remaining -and $exeUnlocked -and $updUnlocked -and $hlpUnlocked) {
             if ($hadProcs) {
                 Write-Host "   已成功关闭旧进程并释放文件占用。" -ForegroundColor Gray
             } else {
@@ -375,6 +377,19 @@ if ($isZip) {
             Write-Host "   [更新] Updater.exe 已更新" -ForegroundColor Green
         } else {
             Write-Host "   [警告] Updater.exe 替换失败（$($updResult.Error)），但不影响主程序使用。" -ForegroundColor Yellow
+        }
+    }
+
+    $extractedHelper = Get-ChildItem -Path $extractFolder -Recurse -Filter "TelegramWidgetHelper.exe" | Select-Object -First 1
+    if ($extractedHelper) {
+        $helperDir = Join-Path $installDir "modules\x64"
+        if (-not (Test-Path $helperDir)) { New-Item -ItemType Directory -Path $helperDir -Force | Out-Null }
+        $helperDest = Join-Path $helperDir "TelegramWidgetHelper.exe"
+        $helperResult = Copy-FileStrictWithRetry -SourcePath $extractedHelper.FullName -DestPath $helperDest -TargetDir $installDir -MaxAttempts 10
+        if ($helperResult.Success) {
+            Write-Host "   [更新] modules\x64\TelegramWidgetHelper.exe 已更新" -ForegroundColor Green
+        } else {
+            Write-Host "   [警告] TelegramWidgetHelper.exe 替换失败（$($helperResult.Error)）。" -ForegroundColor Yellow
         }
     }
 

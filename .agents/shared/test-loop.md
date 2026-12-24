@@ -32,8 +32,9 @@ parent is sure the particular phase contains nothing complex.
 - available commands, toolchains, targets, executables and UI-driver
   capabilities;
 - MAX_ATTEMPTS, MAX_TEST_RUNS, and MAX_TEST_CAMPAIGNS. The default campaign
-  bound is two total: one normal campaign and at most one focused recovery
-  campaign.
+  bound is two: one normal campaign and one focused recovery campaign. Each
+  further focused campaign needs a cap assessment naming a direct strategy
+  not yet tried.
 
 No instrument is globally mandatory. Its prerequisites become mandatory only
 after assessment selects a check that needs it.
@@ -102,6 +103,16 @@ target come from `.agents/shared/evidence/ninja_target.py` resolving the exact
 consuming output; a glob, a basename or a `compdb`/`compdb-targets` listing is
 not proof of consumption. See [ninja-target-evidence.md](ninja-target-evidence.md).
 
+Before a campaign relies on a standalone component executable, gate the exact
+file with `.agents/shared/evidence/native_exec.py`; a successful link or a
+header naming the host architecture does not show that it runs natively. See
+[native-execution.md](evidence/native-execution.md). A whole-widget paint cost
+records the real owner and replays it in gated optimized Qt
+([paint-replay.md](evidence/paint-replay.md)); a timed motion window is judged
+by declared state coverage, exact identities and handler-time origins
+([motion-window.md](evidence/motion-window.md)), never by a minimum record
+count.
+
 Use Telegram only when it adds causal coverage. App behavior that lives in the
 client normally requires the Debug binary and instrumented execution. Visible
 claims additionally require captures. Isolated library or build behavior may be
@@ -161,14 +172,16 @@ campaign with a different instrument or prove every applicable strategy unsafe,
 unavailable, or non-causal in a Recovery exhaustion table. The focused campaign
 runs only unmet checks and their controls.
 
-Do not start a third campaign. At the focused campaign cap, or after the same
+Do not repeat a campaign. At the focused campaign cap, or after the same
 focused failure signature repeats without a new directness step, run one final
-independent assessment. It either records genuine recovery exhaustion or
-returns a hard stop naming the still-plausible direct strategy and the human or
-environment decision needed to continue. A cap, elapsed time, repeated failure,
-probe complexity, and a blank screenshot are not exhaustion and never become
-approval or a task `Block` by themselves; the hard stop leaves the task
-`in-progress` and recoverable.
+independent assessment. It never waits for a human. It either names an untried
+direct strategy, which runs as one more focused campaign whose own cap returns
+to this assessment, or records genuine recovery exhaustion. A check that only
+the owner could unblock (credentials, funded value, a server change) is
+recorded as exhaustion naming exactly what is needed, and the task is set
+aside with a `Block`. A cap, elapsed time, repeated failure, probe complexity,
+and a blank screenshot are not exhaustion and never become approval or a task
+`Block` by themselves.
 
 ## Assessment
 
@@ -348,23 +361,29 @@ rebuilding, kill any straggler **of THIS checkout's binary only** — the one wh
 path is `EXE` (`out/Debug/Telegram.exe` in this checkout). Match on the full path; do NOT blanket-kill
 every `Telegram.exe` on the machine. The user may be running a system-installed client or another
 checkout's build against unrelated accounts — those use different auth keys, never conflict with this
-account, and MUST be left alive. On Windows, scope the kill by path:
+account, and MUST be left alive. Run the workspace helper from the source root. Replace `EXE`
+with the full executable path, quoted if it contains spaces.
 
-    $exe = (Resolve-Path "$EXE").Path
-    Get-CimInstance Win32_Process -Filter "Name = 'Telegram.exe'" |
-      Where-Object { $_.ExecutablePath -eq $exe } |
-      ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    python .agents/skills/process-inbox/scripts/workspace.py test-cleanup --exe EXE
+
+On Windows the helper verifies the matched process identity before stopping it. This command
+leaves the executable on disk.
 
 `taskkill /IM Telegram.exe /F` is forbidden here and anywhere else in this loop — it is image-name-wide
 and takes down the user's unrelated clients. Every "kill stragglers" / "taskkill" step below means
 this path-scoped kill. The workspace helper's `test-run` and `test-cleanup` commands implement it
-on every platform; prefer them over hand-written kill shell.
+on every platform. Before that kill and SETUP, `test-run` also waits out, or refuses to launch
+beside, any client on a copy of the same account keys, whatever its executable or portable root,
+and never stops it (**Account keys** under Run).
 
 **Avoid account-fatal calls; cloud data is otherwise fair game.** The overlay must never trigger
 logout / session-termination / account-deletion, and must not wipe the account wholesale. Tests that
 genuinely need those use a separate burner account, not this one. (If a permanent destructive-call
 fuse is later added to the debug build, this is enforced in code; until then it is the
-evidence author's responsibility.) Everything short of that is allowed: this is a test-server account,
+evidence author's responsibility.) An overlay that must end the Test session in process does it only
+through `Test::EndSessionKeepingKeys()` and follows "Ending a Test session in process" in
+`Telegram/SourceFiles/test/docs/account-fixtures.md`, next-launch proof and stop rule included.
+Everything short of that is allowed: this is a test-server account,
 so freely CREATE content in any chats (messages, drafts, tables, media) and freely DELETE or clear
 content that test runs created — including leftovers from previous runs and sessions (e.g. clear
 the self-chat rich compose cloud draft before a run instead of designing around accumulated junk;
@@ -510,6 +529,9 @@ so it can never run against real account data. The overlay must:
   throwaway target, clean up after) · `inject` (build fake local state without the network) ·
   `mock-api` (intercept specific requests, return canned responses — for payments/destructive).
   Prefer `inject` over `live-mutate` to avoid account/server accumulation and flake.
+  An `inject` overlay that places local messages, topics, sublists or synthetic peers in a
+  real chat registers their ids with the fixture fence, pastes its `sendPrepared` hook and
+  appends its check (`Telegram/SourceFiles/test/docs/helpers/test_fixture_fence.md`).
 - Express the flow as `Runner` stages with **condition-waits over fixed timers** (an `until`
   predicate on the target widget/data actually existing, with the stage timeout as fallback).
   Fixed sleeps are the main source of screenshot flake.
@@ -528,6 +550,8 @@ so it can never run against real account data. The overlay must:
   `SCREENSHOT` / `TEST_COMPLETE` markers the external runner parses. Never hand-roll marker
   strings or log files. The runner reads `TEST_COMPLETE` as a whole line, so a stage name, note
   or check detail that quotes the marker inside a longer line is safe and never ends the run.
+  A `SCREENSHOT` row names its image relative to the evidence directory; the grammar and its
+  resolution base are in `Telegram/SourceFiles/test/docs/helpers/test_capture.md`.
 - **Capture the target tightly** with `CaptureWidget`/`CaptureRect` — the specific widget /
   row / glyph, unambiguously in frame at usable resolution. A full-window grab that leaves the
   target clipped, off-screen, or thumbnail-sized is NOT acceptable evidence — if the target
@@ -615,10 +639,13 @@ command, environment, exit-code, log, artifact and control evidence.
 - On macOS, a locked graphical session disables external UI driving only. Launch `EXE` normally,
   run the in-binary overlay flow, collect its logs and widget/window grabs, assess them, and clean up.
   Do not try to unlock the session and do not return BLOCKED because the lock screen is present.
-- Build with `BUILD`. A single changed TU compiles fast; only the overlay-touched files + link
+- Build with `BUILD`, which runs the build-reservation wait first (`AGENTS.md`
+  "### Build Commands"). A single changed TU compiles fast; only the overlay-touched files + link
   rebuild between rounds. On Windows, run the shared exact-path proactive cleanup before every
-  build. If the build reports `LNK1104`, `C1041`, access denied, or file in use, follow
-  `.agents/shared/build-lock-recovery.md` and retry within its bounded budget.
+  build. If the build exits nonzero or its complete output holds any
+  `(error|fatal error) (C|LNK|MSB)[0-9]+` line, even under exit 0, recover it through
+  `.agents/shared/build-lock-recovery.md` before the next build (its failed compile objects, and
+  any `LNK1104`, `C1041`, access denied, or file in use lock) and retry within its bounded budget.
 - **Codegen does not track resource mtimes.** If the task changed only a resource the style codegen
   consumes (an icon `.svg`, etc.) without touching a `.style`, an incremental build will NOT re-pack
   it and the binary keeps the OLD asset. Before building such a task force regeneration — touch the
@@ -663,10 +690,11 @@ command, environment, exit-code, log, artifact and control evidence.
   exits non-zero, and emits no JSON. A malformed `--env` value (no `=`, or an empty name), or one
   naming `QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM`, is refused the same way before SETUP,
   with nothing created. If a dump cannot be moved, `test-run` leaves it in place,
-  records `"to": null` (a null destination), and continues to launch. Then read each `SCREENSHOT:`
-  image and judge it, save the binary overlay patch, and restore only inventoried overlay paths
-  (`overlay-save` — the patch must be saved before that restore). The runner only gathers evidence;
-  ASSESS below stays the agent's own adversarial judgement.
+  records `"to": null` (a null destination), and continues to launch. Then read each image the
+  report lists in `markers.screenshots` (already resolved against the run directory; the log's
+  `SCREENSHOT:` row itself is relative) and judge it, save the binary overlay patch, and restore
+  only inventoried overlay paths (`overlay-save` — the patch must be saved before that restore).
+  The runner only gathers evidence; ASSESS below stays the agent's own adversarial judgement.
   - **Launch activation (macOS).** Two things activate a client at launch, and the default stops
     both for an app bundle's main executable. Qt's cocoa plugin activates it when it finishes
     launching (`applicationDidFinishLaunching`, `qcocoaapplicationdelegate.mm`) unless
@@ -713,7 +741,16 @@ command, environment, exit-code, log, artifact and control evidence.
     directly with the variable removed from the launched environment, also when the calling shell
     exported it, so Qt and AppKit activate the client at launch as before and the report keeps the
     client's `exit_code` - for a campaign whose subject is genuine OS activation (the real-focus
-    campaigns) and for control launches. Any other `EXE` - an executable outside a bundle, or one
+    campaigns) and for control launches. Under `--activate` macOS also checks privacy (TCC)
+    permissions, such as the microphone, against the app that started `test-run` (the terminal app,
+    or the app that runs the agent), not against the Telegram bundle: macOS treats that app as the
+    client's responsible process, so the client reads, requests and uses that app's permission. A
+    background launch makes Telegram its own responsible process, so the client gets Telegram's own
+    permission. A run whose result depends on Telegram's own privacy permission, such as the
+    microphone, must use the default launch, whose report reads `launch_method: "background"`
+    (`Telegram/SourceFiles/test/docs/launch.md`;
+    `2026/12/02/keep-a-muted-voice-chat-join-from-freezing-while-the-microphone-permission-is-undecided`,
+    Run 1). Any other `EXE` - an executable outside a bundle, or one
     that is not its bundle's main executable - is launched directly with the variable set, so
     AppKit's launch activation can still activate it. After a background launch the frontmost
     application keeps its key window, the client reads `QGuiApplication::applicationState()`
@@ -822,60 +859,237 @@ command, environment, exit-code, log, artifact and control evidence.
     activating the app by `Test::KeepWindowExposed`
     (`Telegram/SourceFiles/test/test_window_exposure.h`) either way; the gate itself cannot prevent
     that occlusion.
-  - **Host load gate (Windows).** `--host-load` waits before the launch, within a bound and without
+  - **Account keys.** One auth key used by two clients gets 406 `AUTH_KEY_DUPLICATED`, which logs
+    that account out in every copy, so `test-run` takes its turn on the account keys right after
+    the idle gate, before SETUP, the straggler kill and the crash snapshots. Its keys are those of
+    the marked live folder, or else of the golden: the account authorization files in `tdata`
+    (`Account::writeMtpData()`'s names for `data` ... `data#6`, with any of the `s`, `0` and `1`
+    suffixes). A folder without one skips the check and launches as before. Two folders share
+    keys when they have such a file in common and the same installation tag (`tdata/usertag`; for
+    a marked `TelegramForcePortable` also its golden's), or when either tag is missing, short or
+    zero: copies of one golden collide, while a separately signed-in golden, or copies pruned to
+    different accounts, run together. Under a host-wide lock, the keys are held by a `test-run`
+    that has the turn on the same keys or with the same executable (its client is what the
+    straggler kill would stop), by a waiting one that has the next turn on them, and otherwise by
+    any process whose folder shares the keys or is this run's live folder. A process's folder is
+    its effective `-workdir`, the last one before a standalone `--` as
+    `Launcher::processArguments()` reads them (on Windows split as `CommandLineToArgvW` splits
+    them, inside a `.cmd` file's `cmd.exe /c "..."` too; on Linux from `/proc/<pid>/cmdline`; from
+    macOS `ps` text only a recognizable `-workdir`, and from `test-run`'s macOS background launch
+    through `open -g -n -W -a` all the text after a `-workdir` that directly follows its
+    `--stdout <run>/app_stdout.txt --stderr <run>/app_stderr.txt --args -testagent -noupdate`),
+    else the portable folder beside its executable (beside the bundle it opens for that macOS
+    launch). A `cmd.exe /c` row stands for the `.cmd` file it runs: its default folder is beside
+    that file, and the report names that file as `exe`. That macOS launch whose text does not
+    hold that framing exactly once holds the keys, reported by its bundle with a `null` folder. A
+    relative, network or device folder, one on a Windows drive that is not local and one spelled
+    with `..` are never read; on Windows each part from the drive root down, and each file the
+    comparison needs, is checked without following it, and the check stops at a missing part or a
+    link (any reparse point). A process whose folder cannot be read that way holds the keys only
+    when it is a Telegram client (its executable is named `Telegram` or like this run's, its
+    arguments hold `-testagent`, or it is that macOS launch) whose `-workdir` names the folder, or
+    whose portable folder the check reached, a link there included; any other one is skipped. A
+    process of this run's own executable, or such a launch of its bundle, is left to the straggler
+    kill. Free, it takes the turn and keeps it until its own cleanup ends, the abort kill included.
+    Held, it takes the next turn if nobody has it, so a
+    waiting campaign goes before a loop's next run on the same keys, prints
+    `test-run: waiting for pid <pid> (<exe> on <folder>): <reason>` on stderr once per holder, and
+    checks again every 10 s. After 30 minutes, or at once when the process table cannot be read,
+    it ends without SETUP, kill or launch, exits 0, and prints a report with `outcome` and
+    `verdict_hint` `not-launched`, `test_complete` `false`, `exe`, `portable_root`, `run_dir` and
+    `account_keys_wait`. Every report has `account_keys_wait`: `null` when nothing held the keys,
+    else `seconds`, `refused` (`null`, or why it did not launch) and `waited_for`, with each
+    holder's `pid` (a `test-run`'s own for its turn), `exe`, `folder` and `reason`. The wait
+    counts toward none of `--deadline`, `--quiet` or `duration_seconds`. The state is
+    `%LOCALAPPDATA%\tdesktop-test-run-keys` on Windows and `~/.tdesktop-test-run-keys/<host name>`
+    elsewhere, shared by every checkout of the OS user; a lock ends with its process, and the next
+    check deletes the file it leaves. It never stops or signals a process and never prints or
+    keeps a tag. It cannot see a client on another host, a command line another OS user's process
+    hides, a folder no running process names, or a manual launch between its check and its own.
+  - **Host load gate.** `--host-load` waits before the launch, within a bound and without
     stopping or otherwise touching any process, until no build-tool process runs (from any checkout
     or user) and the other processes' CPU has stayed below a threshold, then samples their CPU from
-    the launch until the client's process ends. `--host-load-threshold <percent>` (default 15, above
-    0 and at most 100), `--host-load-hold <seconds>` (default 5, positive),
-    `--host-load-max <seconds>` (default 600, zero or more) and `--host-load-interval <seconds>`
-    (default 1, at least 0.1) tune it and do nothing without it; an invalid value is refused before
-    SETUP with nothing created. Load is a percent of the whole machine: the CPU time the other
-    processes used in a sample's interval over that interval times `logical_processors`
-    (`os.cpu_count()`), so one busy thread on 16 logical processors reads 6.25. "Other" excludes
-    `test-run`'s own process (`excluded.test_run_pid`) and the launched client's process tree
-    (`client_pid`, and every member seen, by `name` and `pid`, in `client_processes`; a descendant
-    stays excluded after the process between it and the client exits, a reused pid does not inherit
-    the exclusion). The build tools are the build-lock names `cl`, `cmake`, `cvtres`, `link`, `moc`,
+    the launch until the client's process ends; it reads processes on Windows and macOS.
+    `--host-load-threshold <percent>` (default 15, above 0 and at most 100),
+    `--host-load-hold <seconds>` (default 5, positive), `--host-load-max <seconds>` (default 600,
+    zero or more) and `--host-load-interval <seconds>` (default 1, at least 0.1) tune it and do
+    nothing without it; an invalid value is refused before SETUP with nothing created. Load is a
+    percent of the whole machine: the CPU time the other processes used in a sample's interval over
+    that interval times `logical_processors` (`os.cpu_count()`), so one busy thread on 16 logical
+    processors reads 6.25. "Other" excludes `test-run`'s own process (`excluded.test_run_pid`) and
+    the launched client's process tree (`client_pid`, and every member seen, by `name` and `pid`, in
+    `client_processes`; a descendant stays excluded after the process between it and the client
+    exits, a reused pid does not inherit the exclusion). A build tool is a process whose name is on
+    the platform's list below, whatever its CPU. The wait takes a baseline reading, then one sample
+    per interval; a sample with a build tool or with the others at or above the threshold restarts
+    the hold, and the wait is met once the samples have stayed clear for `--host-load-hold` seconds.
+    When `--host-load-max` elapses first the client launches anyway with `met: false`; no pause
+    runs past the bound, and `--host-load-max 0` takes the baseline only and launches at once. The
+    wait runs after the `--wait-idle` gate (both are recorded), the account setup, the straggler
+    kill, the stale-crash move and the crash snapshots, right before the launch, so its condition is
+    the last one established; it counts toward none of `--deadline`, `--quiet` or
+    `duration_seconds`, and a missing executable, portable root or golden folder fails before any
+    reading. It can add up to `--host-load-max` seconds before the launch: size the command's
+    timeout for that, or run it in the background. `host_load` is `null` without the flag;
+    otherwise it echoes `threshold_percent`, `hold_seconds`, `max_seconds` and `interval_seconds`
+    and records `logical_processors`, `excluded`, `unsupported`, `wait` (`met`, `waited_seconds`,
+    `build_tools_seen` by `name` and `pid`, the last five samples in `last_samples`, `error`),
+    `trace` (`samples`, `mean_percent`, `max_percent`, `over_threshold` - the samples at or above
+    the threshold - `build_tools_seen`, `error`) and `samples_file`. A sample holds `seconds` (the
+    end of its interval, from the wait's or the trace's start), `others_percent`, `top` (up to three
+    other processes with a nonzero share, by `name`, `pid` and `percent`) and `build_tools`, plus
+    `unattributed_percent` on macOS (below); the named `<EVIDENCE_DIR>/host_load_samples.jsonl`
+    holds every wait sample and then every trace sample, one JSON object per line with `phase`
+    `"wait"` or `"trace"`. A failed wait reading ends the wait with `met: null` and the reason in
+    `wait.error` (`<Type>: <message>`), and the client launches; a failed trace reading ends the
+    trace with `trace.error` and keeps the samples taken before it; a failed file write leaves
+    `samples_file` `null` with the reason in `samples_file_error`; a client that ends within the
+    first interval leaves `samples: 0` with `null` mean and maximum, which is no measurement, not a
+    quiet launch. On any other host, Linux included, `unsupported` gives the reason, the parameters
+    are echoed, every other field is `null`, and the launch is not delayed. The readings never fail
+    the command and never change `outcome`, `verdict_hint` or any other field. The sampler stays
+    inside `test-run`: no helper process, and `test-run` starts no process while it waits or
+    samples, so the sampler's own CPU is `test-run`'s and excluded with it. The interval in which
+    the launched process (`client_pid`) ends is not sampled. On Windows a reading is one
+    `NtQuerySystemInformation` process snapshot of a few milliseconds, with no handle to another
+    process; the build tools are the build-lock names `cl`, `cmake`, `cvtres`, `link`, `moc`,
     `msbuild`, `ninja`, `rc`, `rcc` and `uic` `.exe`, compared case-insensitively, but not
-    `mspdbsrv.exe`, the PDB server that outlives the build that started it: it never holds the wait,
-    and its CPU still counts. MSBuild worker nodes that an IDE or `/nodeReuse` keeps alive after a
-    build are `MSBuild.exe` processes and hold the wait to its bound, named in `build_tools_seen`.
-    The wait takes a baseline reading, then one sample per interval; a sample with a build tool or
-    with the others at or above the threshold restarts the hold, and the wait is met once the
-    samples have stayed clear for `--host-load-hold` seconds. When `--host-load-max` elapses first
-    the client launches anyway with `met: false`; no pause runs past the bound, and
-    `--host-load-max 0` takes the baseline only and launches at once. The wait runs after the
-    `--wait-idle` gate (both are recorded), the account setup, the straggler kill, the stale-crash
-    move and the crash snapshots, right before the launch, so its condition is the last one
-    established; it counts toward none of `--deadline`, `--quiet` or `duration_seconds`, and a
-    missing executable, portable root or golden folder fails before any reading. It can add up to
-    `--host-load-max` seconds before the launch: size the command's timeout for that, or run it in
-    the background. `host_load` is `null` without the flag; otherwise it echoes `threshold_percent`,
-    `hold_seconds`, `max_seconds` and `interval_seconds` and records `logical_processors`,
-    `excluded`, `unsupported`, `wait` (`met`, `waited_seconds`, `build_tools_seen` by `name` and
-    `pid`, the last five samples in `last_samples`, `error`), `trace` (`samples`, `mean_percent`,
-    `max_percent`, `over_threshold` - the samples at or above the threshold - `build_tools_seen`,
-    `error`) and `samples_file`. A sample holds `seconds` (the end of its interval, from the wait's
-    or the trace's start), `others_percent`, `top` (up to three other processes with a nonzero
-    share, by `name`, `pid` and `percent`) and `build_tools`; the named
-    `<EVIDENCE_DIR>/host_load_samples.jsonl` holds every wait sample and then every trace sample,
-    one JSON object per line with `phase` `"wait"` or `"trace"`. A failed wait reading ends the wait
-    with `met: null` and the reason in `wait.error` (`<Type>: <message>`), and the client launches;
-    a failed trace reading ends the trace with `trace.error` and keeps the samples taken before it;
-    a failed file write leaves `samples_file` `null` with the reason in `samples_file_error`; a
-    client that ends within the first interval leaves `samples: 0` with `null` mean and maximum,
-    which is no measurement, not a quiet launch. Off Windows `unsupported` gives the reason, the
-    parameters are echoed, every other field is `null`, and the launch is not delayed. The readings
-    never fail the command and never change `outcome`, `verdict_hint` or any other field. The
-    sampler stays inside `test-run`: one `NtQuerySystemInformation` process snapshot per reading, no
-    helper process, no handle to another process, and `test-run` starts no process while it waits or
-    samples, so the sampler's few milliseconds per reading are `test-run`'s own CPU and excluded
-    with it. A process that starts and ends between two readings is never seen, CPU a process uses
-    after its last reading is lost, and the interval in which the client ends is not sampled, so a
-    short burst reads low and a short-lived build tool can be missed. Every launch whose wall-clock
-    timing is compared against another launch uses `--host-load`, and the assessor reads its `wait`,
-    its `trace` and the series' `top` contributors before counting it; whether a loaded launch
-    counts stays the assessor's judgement.
+    `mspdbsrv.exe`, the PDB server that outlives the build that started it: it never holds the
+    wait, and its CPU still counts. MSBuild worker nodes that an IDE or `/nodeReuse` keeps alive
+    after a build are `MSBuild.exe` processes and hold the wait to its bound, named in
+    `build_tools_seen`. A Windows process that starts and ends between two readings is never seen,
+    and CPU a process uses after its last reading is lost, so a short burst reads low and a
+    short-lived build tool can be missed. On macOS a reading is unprivileged, read-only and
+    in-process (no task port, no signal): `proc_listallpids`, then `proc_pidinfo` per process for
+    its kernel name (the name of the file it exec'd, at most 15 characters: `clang++` and `cc` run
+    as `clang`, `swiftc` as `swift-frontend`), its parent, the kernel's unique id of the process
+    (larger for a later process, kept across `exec`, never reused) and its task times, which are
+    Mach absolute-time units converted with `mach_timebase_info` (125/3 ns each on Apple Silicon,
+    not nanoseconds); then one machine counter, `host_processor_info`'s user, system and nice time
+    of every logical processor in whole ticks of 1/`SC_CLK_TCK` second. macOS refuses an
+    unprivileged process the task times of root's and other users' processes, so `others_percent`
+    is the machine's busy CPU in the interval less the readable CPU of `test-run` and the client
+    tree, never below zero, and `unattributed_percent` (in `last_samples` and the series, never on
+    Windows) is the busy CPU no readable process explains: root's and other users' processes, the
+    kernel, and processes that started and ended between two readings. `top` names only readable
+    processes (`test-run`'s user's), while a build tool's name holds the wait whoever owns it, and
+    a machine counter that runs backwards fails its reading. A direct `--activate` launch follows
+    the client's tree by parent as on Windows. On the default background launch (Launch
+    activation, above) the client is not `test-run`'s descendant and `client_pid` is `open`'s pid:
+    each reading checks, in creation order, every process created after `open` that is not yet a
+    member, and it joins when its parent is a member, when its executable path is the bundle's main
+    executable, or when its responsible process (`responsibility_get_pid_responsible_for_pid`) is a
+    member alive in that reading with the same unique id, which takes in helpers launchd starts for
+    the client, such as Crashpad's handler, and a forked helper that exec'd another program and was
+    orphaned; a process that does not match yet, for example before it execs the bundle, is checked
+    again at the next reading, and a member stays excluded by pid and unique id. The macOS build
+    tools are `clang`, `cmake`, `ld`, `libtool`, `moc`, `ninja`, `rcc`, `swift-frontend`, `uic`
+    and `xcodebuild`, compared case-insensitively, so a `cmake --build out` run holds the wait
+    through `cmake` and `xcodebuild`. Xcode's build services `SWBBuildService` and
+    `XCBBuildService` and the `clangd` language server are left out on purpose: a service the IDE
+    may keep alive between builds, or an editor's server, would otherwise hold every launch to its
+    bound, and their CPU still counts. What macOS cannot see: CPU of an excluded process the reader
+    has lost, such as the client's in the interval in which it exits, cannot be subtracted and
+    counts as other and unattributed load; a client descendant whose parent exits before a reading
+    sees it is launchd's child and joins only by responsibility, which a direct launch cannot use
+    because the client's helpers stay responsible to the terminal that started `test-run`; the
+    machine counter is whole ticks per processor and state, and the processes and the counter are
+    read at slightly different moments of a reading, so a short interval can read a little high or
+    low; a build tool that starts and ends between readings is missed by name; and a bundle whose
+    main executable is a script runs as its interpreter (`/bin/sh`), whose path never matches, so
+    neither it nor its children are discovered and their CPU counts as other load. Every launch
+    whose wall-clock timing is compared against another launch uses `--host-load`, and the assessor
+    reads its `wait`, its `trace`, its `build_reservation` (Build reservation, below) and the
+    series' `top` contributors, and on macOS `unattributed_percent`, before counting it; whether a
+    loaded launch counts stays the assessor's judgement.
+  - **Build reservation.** A timing campaign keeps other checkouts' new builds out of a leg with
+    one build reservation per leg. Build what the leg needs first (the holder's own builds wait
+    too), then take it with `workspace.py build-reserve --seconds <seconds>` immediately before
+    the leg's first quiet gate (the campaign's own hold, if any, then `test-run --host-load`),
+    sized for every gate plus the run, for example `--host-load-max` plus `--deadline`, and
+    release it with `workspace.py build-release` as soon as `test-run` returns, whatever its
+    outcome. `--seconds` must be a positive finite number (anything else is refused with no state
+    touched), and at most 1200 s is granted: a longer request is capped, not refused. The take
+    prints `capped`, `requested_seconds`, `max_seconds`, `path` and the granted `reservation`
+    (`holder`, the taking checkout's absolute path; `taken_epoch`, Unix seconds, for reading only;
+    `seconds`), the same three fields the release and launch reports show. Its expiry counts
+    elapsed time since the take on the host's current boot (the stored record keeps that boot's
+    identity and the elapsed-clock reading beside those fields), so a wall-clock step neither
+    revives nor ends it, and a reboot ends it. A take is refused, naming the holder and the time
+    left, while any unexpired build reservation is held, this checkout's own included, so release
+    one leg's before taking the next; an expired one is replaced. The holder's checkout directory
+    releases it through any path alias (another letter case on a case-insensitive volume, say);
+    a release from another checkout, or one whose holder directory cannot be checked, is refused
+    and the build reservation kept. A release reports `released: false` (`reservation` `null`)
+    when none is held, so a cleanup path can always run it; one nobody releases, its holder gone
+    included, ends at its expiry. A take or release that cannot read the boot identity or elapsed
+    clock it needs fails with nothing written or removed. It is advisory: nothing is stopped,
+    paused or reprioritised, a build already running when it is taken runs on, and the host-load
+    wait still waits for that build. It works because every documented build step runs
+    `workspace.py build-wait` first (`AGENTS.md` "### Build Commands"), which waits at most until
+    the build reservation it saw is released or expires, and never for a later one. With
+    `--host-load`, `test-run` reads it once, after the gates and right before the launch, and adds
+    `build_reservation`: `held`, `reservation` (as in the take report, or `null`),
+    `remaining_seconds` it still covered at the launch, and `error` (`<Type>: <message>` for an
+    unreadable or malformed state, or a boot identity or elapsed clock that cannot be read, which
+    reads as not held). With none held it records `held: false`; without `--host-load` the key is
+    absent, not `null`. The assessor compares `remaining_seconds` with the run's
+    `duration_seconds`, since a run that outlasts it was uncovered for the rest, and reads the
+    host-load trace for builds and other load that ran anyway. The state is
+    `.local/build-reservation.json` in the `ai-tdesktop` main worktree the queue uses (the
+    checkout's sibling, or `AI_TDESKTOP_ROOT`), so every checkout of the host that shares that main
+    worktree sees it, whatever its folder or branch; a checkout outside that layout must export the
+    same `AI_TDESKTOP_ROOT` to its campaign and build commands. A Windows machine's build
+    reservation is the native Windows one: WSL builds on that machine wait on it through the
+    `TDESKTOP_WINDOWS_BUILD_WAIT` shim set up in `.agents/shared/wsl-checkout.md`, and a WSL
+    checkout without that setup is not held (the host-load wait and trace see its build as other
+    load, never as a build tool). It does not reach another machine, builds started outside the
+    workflow, or a checkout whose branch predates these commands.
+  - **Relaunched client (Windows).** `--keep-relaunched <seconds>` keeps a client the product
+    started again by itself (a `Core::Restart()` relaunch, or the client `Updater.exe` starts after
+    an install) alive for that many seconds after the exit `test-run` saw, instead of ending it in
+    the post-exit straggler kill; without the flag nothing changes, the report included. It reads
+    process start times on Windows only: a value that is not a positive finite number (zero,
+    negative, `inf`, `nan`), or the flag on any other host, is refused before SETUP with nothing
+    created, as a malformed `--env` value is. What it reads: the processes whose path is `EXE` (the
+    same `Win32_Process` `ExecutablePath` query as the straggler kills), each with its creation
+    time from the `NtQuerySystemInformation` process snapshots, the host load gate's reader, taken
+    right before and after the query (a pid without the same creation time in both is left out of
+    that reading, after the query runs once more). The first
+    reading comes at the exit, where the post-exit kill runs without the flag; each next one
+    follows a pause of at most half a second, and a reading takes about half a second, so they come
+    about once a second. A process that started after the launch (its creation time is later
+    than the moment `test-run` took right before starting `EXE`) is kept, whether it already ran at
+    the exit (`JustRelaunch` starts the new client while the old one is still quitting) or starts
+    during the bound (`Updater.exe` starts it after copying the files). Any other one, older than
+    the launch, is ended at once by pid and listed in `stragglers_killed_after`, which with the
+    flag never lists a kept client. The bound always runs to its end, also after every kept client
+    is gone, so a later relaunch cannot outlive `test-run`: the readings go on until one finishes
+    at or after the exit plus the bound, and then every process with that path, kept or not, is
+    ended by exact path. An interrupt or termination of `test-run` during the bound (SIGINT, as
+    from Ctrl-C, or SIGTERM) ends them the same way, through the path-scoped kill on abort; a
+    forced end of `test-run` itself (`taskkill /F`, `TerminateProcess`) runs neither kill, so run
+    `workspace.py test-cleanup --exe EXE` then (the next `test-run`'s pre-launch kill also ends
+    them). The flag adds the bound, and about a second for the last reading and the kill, after
+    the exit: size the command's timeout for `--deadline` plus the bound, or run it in the
+    background while a driver works with the kept client. A driver's `EXE -workdir <wd> -quit`
+    command is such a process too: it starts after the launch, so it is never killed as a
+    straggler, and it is listed when a reading sees it; a process that starts and ends between two
+    readings is never seen. The report adds `relaunched` only with the flag (without it the key is
+    absent, not `null`): `bound_seconds` echoes the bound; `clients` lists every kept process a
+    reading saw, by start time, each with `pid`, `started_seconds` and `exited_by_itself`; and
+    `ended_at_bound` lists every pid the bound's end ended (that kill adds nothing to
+    `stragglers_killed_after`). `started_seconds` is the start relative to the exit `test-run` saw,
+    which lags the real exit by up to half a second (its exit poll), so it is negative for a client
+    already running then, such as a `JustRelaunch` client; `exited_by_itself` is `true` when the
+    client was gone before the bound's end, for example after a `-quit`, and `false` when that end
+    ended it. With the flag the log, crash and dump readings are taken when the bound ends, so they
+    include whatever a kept client wrote by then; `duration_seconds` and the `--host-load` trace
+    still end at the launched client's exit. A kept client that the bound's end ended was killed
+    while running, so it leaves its non-empty `tdata/working` behind, which reads as
+    `crash_report_fresh` when it ran in the live folder, as a relaunched client the post-exit kill
+    ends without the flag does; one stopped with `-quit` inside the bound exits cleanly and removes
+    it (`CrashReports::Finish()`, `core/crash_reports.cpp`).
 
 ### Crashes & assertions (always launch the test binary with `-testagent`)
 
@@ -959,15 +1173,15 @@ implementation or overlay verdict:
 - the same signature occurs on two launches.
 
 Before changing recovery strategies, preserve the current overlay and account and stop only the
-exact-path app. Then run the clean rebuild in `AGENTS.md` ("### Forcing a full recompile on macOS"
-under "## Troubleshooting") once, exactly as written there, its precondition and checks included.
+exact-path app. Then run the clean rebuild in `.agents/shared/macos-full-recompile.md`
+("## Procedure") once, exactly as written there, its precondition and checks included.
 It deletes only the intermediate tree `out/build`, never runs an Xcode clean, and
 rebuilds with `BUILD`. Its check before the rebuild must show that `out/build`, which holds every
 intermediate object file, is gone; its check after the rebuild must show that the rebuild
 compiled every object file and that every entry `out/Debug` held before is still present. The
 step has no accepted failure: any other result stops the recovery. Do not substitute an Xcode
-clean (`--target clean`, `--clean-first` or a Clean in the Xcode app): `AGENTS.md`
-("### Build Commands" under "## Build Configuration") explains how `--target clean` and
+clean (`--target clean`, `--clean-first` or a Clean in the Xcode app):
+`.agents/shared/macos-full-recompile.md` ("## Why never an Xcode clean") explains how `--target clean` and
 `--target Telegram --clean-first` can delete `out/Debug` with every portable folder, and why an
 exit 65 from `--target clean` does not prove that `out/Debug` survived. Never mark `out/Debug`
 deletable (`xattr -w com.apple.xcode.CreatedByBuildSystem true`, the hint in Xcode's refusal to
