@@ -153,6 +153,12 @@ struct TonConnectSignData {
 	std::vector<TonConnectSignDataField> fields;
 };
 
+[[nodiscard]] std::optional<TonConnectTransfer> TonConnectTransferFromEngine(
+	const wallet_engine::SendRequest &request);
+[[nodiscard]] TonConnectSignData TonConnectSignDataFromEngine(
+	wallet_engine::TonConnectDerivedSession *session,
+	const wallet_engine::TonConnectSignDataRequest &request);
+
 enum class TonConnectRequestKind : uchar {
 	SendTransaction,
 	Invalid,
@@ -248,7 +254,8 @@ public:
 
 	void connect(
 		not_null<Window::SessionController*> controller,
-		TonConnectLink link);
+		TonConnectLink link,
+		std::shared_ptr<Main::SessionShow> show);
 
 	[[nodiscard]] TonConnectRequests &requests();
 

@@ -9,41 +9,37 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/platform/base_platform_info.h"
 #include "base/platform/base_platform_process.h"
-#include "platform/platform_specific.h"
-#include "mainwidget.h"
-#include "mainwindow.h"
-#include "storage/localstorage.h"
-#include "window/notifications_manager.h"
-#include "window/window_controller.h"
-#include "core/crash_reports.h"
-#include "core/crash_report_window.h"
+#include "base/invoke_queued.h"
+#include "base/options.h"
+#include "chat_helpers/stickers_emoji_image_loader.h"
 #include "core/application.h"
+#include "core/core_syntax_highlighting.h"
+#include "core/crash_report_window.h"
+#include "core/crash_reports.h"
+#include "core/deadlock_detector.h"
 #include "core/external_control.h"
 #include "core/launcher.h"
 #include "core/local_url_handlers.h"
 #include "core/update_checker.h"
-#include "core/deadlock_detector.h"
-#include "base/timer.h"
-#include "base/concurrent_timer.h"
-#include "base/invoke_queued.h"
-#include "base/options.h"
-#include "base/qthelp_url.h"
-#include "base/qthelp_regex.h"
-#include "ui/ui_utility.h"
-#include "ui/window_palette.h"
-#include "ui/effects/animations.h"
+#include "platform/platform_specific.h"
+#include "tgw/tgw_runtime.h"
 #include "ui/style/style_core_palette.h"
+#include "ui/window_palette.h"
+#include "window/notifications_manager.h"
+#include "window/window_controller.h"
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 #include "platform/mac/global_menu_mac.h"
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 
 #include <QtCore/QLockFile>
-#include <QtGui/QSessionManager>
 #include <QtGui/QScreen>
+#include <QtGui/QSessionManager>
 
 namespace Core {
 namespace {
+
+constexpr auto kLocalClientBufferLimit = 1024 * 1024;
 
 base::options::toggle OptionDeadlockDetector({
 	.id = kOptionDeadlockDetector,
@@ -106,6 +102,14 @@ constexpr auto kCleanupQuitTimeout = 30 * crl::time(1000);
 	return result;
 }
 
+[[nodiscard]] bool IsHelperExitPrevent() {
+	const auto retry = Sandbox::QuitWhenStarted;
+	return Tgw::Runtime::IsExitPrevent(retry)
+		|| IsSyntaxHighlightingExitPrevent(retry)
+		|| (IsAppLaunched()
+			&& App().emojiImages().preventExit(retry));
+}
+
 } // namespace
 
 const char kOptionDeadlockDetector[] = "deadlock-detector";
@@ -115,9 +119,9 @@ bool Sandbox::QuitOnStartRequested = false;
 Sandbox::Sandbox(int &argc, char **argv)
 : QApplication(argc, argv)
 , _mainThreadId(QThread::currentThreadId()) {
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 	Platform::CreateGlobalMenu();
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 }
 
 int Sandbox::start() {
@@ -227,6 +231,10 @@ int Sandbox::stopRunningInstance() {
 		LOG(("Cleanup: connect error %1.").arg(_localSocket.error()));
 		return 1;
 	}
+	if (!Platform::LocalSocketPeerAllowed(_localSocket.socketDescriptor())) {
+		LOG(("Cleanup: untrusted socket peer."));
+		return 1;
+	}
 	_localSocket.write("CMD:quit;");
 	if (!_localSocket.waitForBytesWritten(int(kCleanupIpcTimeout))) {
 		LOG(("Cleanup: could not send the quit command."));
@@ -261,12 +269,14 @@ int Sandbox::stopRunningInstance() {
 void Sandbox::QuitWhenStarted() {
 	if (!QApplication::instance() || !Instance()._started) {
 		QuitOnStartRequested = true;
-	} else {
+	} else if (!IsHelperExitPrevent()) {
 		// WHY: quit() on macOS since Qt 6.0 routes through [NSApp terminate:],
 		// and since Qt 6.7 even exit() emits aboutToQuit synchronously, which
 		// destroys windows mid-dispatch. So exit(0), deferred one loop tick.
 		InvokeQueued(&Instance(), [] {
-			QCoreApplication::exit(0);
+			if (!IsHelperExitPrevent()) {
+				QCoreApplication::exit(0);
+			}
 		});
 	}
 }
@@ -275,6 +285,7 @@ void Sandbox::launchApplication() {
 	InvokeQueued(this, [=] {
 		if (Quitting()) {
 			quit();
+			return;
 		} else if (_application) {
 			return;
 		}
@@ -348,17 +359,18 @@ void Sandbox::setupScreenScale() {
 }
 
 Sandbox::~Sandbox() {
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 	Platform::DestroyGlobalMenu();
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 }
 
 bool Sandbox::event(QEvent *e) {
 	if (e->type() == QEvent::Quit) {
-		if (Quitting()) {
+		if (!Quitting()) {
+			Quit(QuitReason::QtQuitEvent);
+		} else if (!IsHelperExitPrevent()) {
 			return QCoreApplication::event(e);
 		}
-		Quit(QuitReason::QtQuitEvent);
 		e->ignore();
 		return false;
 	} else if (e->type() == QEvent::Close) {
@@ -372,6 +384,12 @@ bool Sandbox::event(QEvent *e) {
 }
 
 void Sandbox::socketConnected() {
+	if (!Platform::LocalSocketPeerAllowed(_localSocket.socketDescriptor())) {
+		LOG(("Socket %1 has an untrusted peer, quitting..."
+			).arg(_localServerName));
+		_localSocket.disconnectFromServer();
+		return Quit();
+	}
 	LOG(("Socket connected, this is not the first application instance, sending show command..."));
 	_secondInstance = true;
 
@@ -518,6 +536,13 @@ void Sandbox::socketDisconnected() {
 void Sandbox::newInstanceConnected() {
 	DEBUG_LOG(("Sandbox Info: new local socket connected"));
 	for (auto client = _localServer.nextPendingConnection(); client; client = _localServer.nextPendingConnection()) {
+		if (!Platform::LocalSocketPeerAllowed(client->socketDescriptor())) {
+			LOG(("Sandbox Warning: local socket client of another user "
+				"rejected."));
+			client->close();
+			client->deleteLater();
+			continue;
+		}
 		_localClients.push_back(LocalClient{ .socket = client });
 		connect(
 			client,
@@ -557,6 +582,12 @@ void Sandbox::readClients() {
 			continue;
 		}
 		client->buffer.append(socket->readAll());
+		if (client->buffer.size() > kLocalClientBufferLimit) {
+			LOG(("Sandbox Error: local socket client buffer overflow."));
+			client->buffer.clear();
+			socket->abort(); // emits disconnected, so client is gone now
+			continue;
+		}
 		if (client->buffer.size()) {
 			QString cmds(QString::fromLatin1(client->buffer));
 			int32 from = 0, l = cmds.length();
@@ -761,6 +792,10 @@ void Sandbox::registerEnterFromEventLoop() {
 bool Sandbox::notify(QObject *receiver, QEvent *e) {
 	if (QThread::currentThreadId() != _mainThreadId) {
 		return QApplication::notify(receiver, e);
+	}
+	if (e->type() == QEvent::ApplicationDeactivate
+		&& Test::KeepPopupsOnDeactivate()) {
+		return true;
 	}
 
 	const auto wrap = createEventNestingLevel();

@@ -63,8 +63,20 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p artifact
+          mkdir -p artifact old_zip
           gh release download latest-boost -p "Telegram.exe" -p "Updater.exe" -D artifact/
+          if gh release download latest-boost -p "Telegram_x64_qt6.zip" -D old_zip/ 2>/dev/null; then
+            python3 - <<'PY'
+          import os, zipfile
+          zpath = 'old_zip/Telegram_x64_qt6.zip'
+          if os.path.isfile(zpath):
+              with zipfile.ZipFile(zpath) as zf:
+                  for m in zf.namelist():
+                      if m.startswith('modules/') and not m.endswith('/'):
+                          zf.extract(m, 'artifact')
+                          print('Preserved from existing zip:', m)
+          PY
+          fi
 
       - name: Repackage Telegram_x64_qt6.zip
         if: steps.check.outputs.skip == 'false'
@@ -81,13 +93,18 @@ jobs:
               shutil.copy2('新手使用指南.txt', os.path.join(artifact_dir, 'QuickStart_Guide.txt'))
 
           zip_path = os.path.join(artifact_dir, 'Telegram_x64_qt6.zip')
-          files_to_zip = [
-              f for f in os.listdir(artifact_dir)
-              if not f.lower().endswith('.zip') and os.path.isfile(os.path.join(artifact_dir, f))
-          ]
+          files_to_zip = []
+          for root, _, filenames in os.walk(artifact_dir):
+              for f in filenames:
+                  if f.lower().endswith('.zip'):
+                      continue
+                  full = os.path.join(root, f)
+                  rel = os.path.relpath(full, artifact_dir).replace('\\', '/')
+                  files_to_zip.append((full, rel))
+          files_to_zip.sort(key=lambda item: item[1])
           with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-              for f in files_to_zip:
-                  zf.write(os.path.join(artifact_dir, f), arcname=f)
+              for full, rel in files_to_zip:
+                  zf.write(full, arcname=rel)
           print(f"Repackaged {zip_path} ({os.path.getsize(zip_path):,} bytes) with {len(files_to_zip)} files.")
 
       - name: Update Release zip and script assets
