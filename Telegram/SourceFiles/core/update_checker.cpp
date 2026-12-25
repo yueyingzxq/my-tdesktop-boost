@@ -478,7 +478,7 @@ enum class ManifestAdoption {
 	return verified;
 }
 
-#ifdef Q_OS_MACOS
+#if defined Q_OS_MACOS || defined Q_OS_WIN
 [[nodiscard]] bool VerifyKeptUpdate(
 		const QByteArray &content,
 		Platform::UpdateInstallMode mode,
@@ -486,9 +486,21 @@ enum class ManifestAdoption {
 	if (!VerifyUpdateV2(content, adoption)) {
 		return false;
 	}
+#ifdef Q_OS_WIN
+	if (mode == Platform::UpdateInstallMode::Protected) {
+		auto error = QString();
+		if (!Platform::ValidateProtectedUpdate(
+				content,
+				cInstallBetaVersion(),
+				error)) {
+			LOG(("Update Error: %1").arg(error));
+			return false;
+		}
+	}
+#endif // Q_OS_WIN
 	return true;
 }
-#endif // Q_OS_MACOS
+#endif // Q_OS_MACOS || Q_OS_WIN
 
 [[nodiscard]] bool UnpackUpdateV2(
 		const QString &filepath,
@@ -2330,10 +2342,6 @@ namespace {
 			break;
 		}
 		copyError = GetLastError();
-		if (copyError == ERROR_ACCESS_DENIED) { // we are in write-protected dir, like Program Files
-			cSetWriteProtected(true);
-			return true;
-		}
 		Sleep(100);
 	}
 	if (!copied) {
@@ -2416,11 +2424,25 @@ namespace {
 }
 #endif // (Q_OS_MACOS || Q_OS_WIN) && !TDESKTOP_DISABLE_AUTOUPDATE
 
+#if defined Q_OS_WIN && !defined TDESKTOP_DISABLE_AUTOUPDATE
+[[nodiscard]] bool HasBoostUnpackedUpdate() {
+	const auto tempDir = cWorkingDir() + u"tupdates/temp"_q;
+	return QFile::exists(tempDir + u"/ready"_q)
+		&& QFile::exists(tempDir + u"/.boost_version.json"_q)
+		&& QFile::exists(tempDir + u"/Telegram.exe"_q);
+}
+#endif // Q_OS_WIN && !TDESKTOP_DISABLE_AUTOUPDATE
+
 } // namespace
 
 bool checkReadyUpdate() {
 #if defined Q_OS_MACOS || defined Q_OS_WIN
 #ifndef TDESKTOP_DISABLE_AUTOUPDATE
+#ifdef Q_OS_WIN
+	if (HasBoostUnpackedUpdate()) {
+		return true;
+	}
+#endif // Q_OS_WIN
 	return CheckKeptUpdatePackage();
 #else // !TDESKTOP_DISABLE_AUTOUPDATE
 	return false;
@@ -2493,6 +2515,13 @@ bool checkReadyUpdate() {
 #if defined Q_OS_MACOS || defined Q_OS_WIN
 ReadyUpdateInstall prepareReadyUpdate() {
 #ifndef TDESKTOP_DISABLE_AUTOUPDATE
+#ifdef Q_OS_WIN
+	if (HasBoostUnpackedUpdate()) {
+		return PromoteReadyUpdater()
+			? ReadyUpdateInstall::Unpacked
+			: ReadyUpdateInstall::Failed;
+	}
+#endif // Q_OS_WIN
 	const auto working = cWorkingDir();
 	const auto package = Platform::ReadyUpdatePackagePath(working);
 	auto error = QString();
