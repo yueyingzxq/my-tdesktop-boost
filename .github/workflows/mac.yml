@@ -1,64 +1,103 @@
 name: MacOS.
-# Build and release macOS Telegram.app (Telegram v7.5.4 + Boost)
+# Build and release macOS Telegram.app ONLY manually (workflow_dispatch) or automatically 5 days after a stable Windows build without new pushes
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feature/speed-boost
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
-      - '!docs/building-mac*.md'
-      - 'changelog.txt'
-      - 'LEGAL'
-      - 'LICENSE'
-      - '*.bat'
-      - '*.ps1'
-      - '.github/**'
-      - '!.github/workflows/mac.yml'
-      - 'lib/xdg/**'
-      - 'snap/**'
-      - 'Telegram/build/docker/**'
-      - 'Telegram/Resources/uwp/**'
-      - 'Telegram/Resources/winrc/**'
-      - 'Telegram/SourceFiles/platform/win/**'
-      - 'Telegram/SourceFiles/platform/linux/**'
-      - 'Telegram/configure.bat'
-      - 'package_windows.py'
-  pull_request:
-    branches:
-      - feature/speed-boost
-      - dev
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
-      - '!docs/building-mac*.md'
-      - 'changelog.txt'
-      - 'LEGAL'
-      - 'LICENSE'
-      - '*.bat'
-      - '*.ps1'
-      - '.github/**'
-      - '!.github/workflows/mac.yml'
-      - 'lib/xdg/**'
-      - 'snap/**'
-      - 'Telegram/build/docker/**'
-      - 'Telegram/Resources/uwp/**'
-      - 'Telegram/Resources/winrc/**'
-      - 'Telegram/SourceFiles/platform/win/**'
-      - 'Telegram/SourceFiles/platform/linux/**'
-      - 'Telegram/configure.bat'
-      - 'package_windows.py'
+  schedule:
+    # Daily check at 04:00 UTC (12:00 UTC+8): build macOS only when feature/speed-boost has been stable >= 5 days and Windows succeeded
+    - cron: '0 4 * * *'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'release-build' }}
+  group: ${{ github.workflow }}-release-build
   cancel-in-progress: true
 
 jobs:
 
+  gate:
+    name: Check 5-Day Stability Gate
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.eval.outputs.should_build }}
+    steps:
+      - name: Checkout feature/speed-boost metadata
+        if: github.event_name == 'schedule'
+        uses: actions/checkout@v7
+        with:
+          ref: feature/speed-boost
+          fetch-depth: 1
+
+      - name: Evaluate 5-day cooldown & Windows status
+        id: eval
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "Manual trigger: building macOS immediately."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          python3 - <<'PY'
+          import json, os, subprocess, time, urllib.request
+          from datetime import datetime, timezone
+
+          repo = os.environ["REPO"]
+          token = os.environ.get("GH_TOKEN", "")
+          out = os.environ["GITHUB_OUTPUT"]
+
+          def set_build(val, reason):
+              print(f"Gate decision: should_build={val} ({reason})")
+              with open(out, "a") as f:
+                  f.write(f"should_build={val}\n")
+
+          head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          last_ts = int(subprocess.check_output(["git", "log", "-1", "--format=%ct"], text=True).strip())
+          now_ts = int(time.time())
+          age_days = (now_ts - last_ts) / 86400.0
+          print(f"feature/speed-boost HEAD={head_sha}, age={age_days:.2f} days")
+
+          if (now_ts - last_ts) < 5 * 86400:
+              set_build("false", f"Only {age_days:.2f} days since last update (< 5 days)")
+              raise SystemExit(0)
+
+          headers = {"Accept": "application/vnd.github+json", "User-Agent": "boost-gate"}
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+
+          def api_get(url):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          runs = api_get(f"https://api.github.com/repos/{repo}/actions/workflows/win.yml/runs?branch=feature/speed-boost&per_page=10").get("workflow_runs", [])
+          latest_completed = next((r for r in runs if r.get("status") == "completed"), None)
+          in_progress = any(r.get("status") != "completed" for r in runs)
+          win_ok = bool(latest_completed and latest_completed.get("conclusion") == "success" and not in_progress)
+          if not win_ok:
+              status_desc = "in progress" if in_progress else (latest_completed.get("conclusion") if latest_completed else "none")
+              set_build("false", f"Latest Windows build on feature/speed-boost is {status_desc}")
+              raise SystemExit(0)
+
+          try:
+              rel = api_get(f"https://api.github.com/repos/{repo}/releases/tags/latest-boost")
+              mac_asset = next((a for a in rel.get("assets", []) if a.get("name") == "Telegram_macOS.zip"), None)
+              if mac_asset:
+                  asset_ts = int(datetime.fromisoformat(mac_asset["updated_at"].replace("Z", "+00:00")).timestamp())
+                  if asset_ts >= last_ts:
+                      set_build("false", f"Telegram_macOS.zip already built after HEAD ({mac_asset['updated_at']})")
+                      raise SystemExit(0)
+          except Exception as e:
+              print(f"Release check note: {e}")
+
+          set_build("true", f"Stable for {age_days:.2f} days and Windows passed")
+          PY
+
   macos:
     name: MacOS
+    needs: gate
+    if: needs.gate.outputs.should_build == 'true'
     runs-on: macos-latest
     permissions:
       contents: write
@@ -98,6 +137,7 @@ jobs:
       - name: Clone.
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event_name == 'schedule' && 'feature/speed-boost' || github.ref }}
           submodules: recursive
           path: ${{ env.REPO_NAME }}
 
@@ -411,7 +451,7 @@ jobs:
 
       - name: Publish to GitHub Release.
         uses: softprops/action-gh-release@v2
-        if: github.ref == 'refs/heads/feature/speed-boost' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/feature/speed-boost' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/')
         with:
           tag_name: latest-boost
           name: Telegram Desktop Boost (Latest)
@@ -419,7 +459,7 @@ jobs:
             ## 🚀 Telegram Desktop Boost 极速增强版 (基于官方 v7.5.4)
             * **构建分支**: `${{ github.ref_name }}`
             * **提交哈希**: `${{ github.sha }}`
-            * **同步底层**: 同步官方 Telegram Desktop `v7.5.4`（修复长连接断开后聊天记录不同步 / `getDifference` 丢失与睡眠恢复重连问题）
+            * **同步底层**: 同步官方 Telegram Desktop `v7.5.4`，并新增 **`Api::Updates` 断流自愈看门狗**（修复代理/NAT 长连接静默断流、`updates.differenceTooLong` 死锁及唤醒后手机与电脑消息不同步问题）
 
             ### 🌟 核心功能特性与开关位置
 
