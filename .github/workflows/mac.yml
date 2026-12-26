@@ -158,6 +158,10 @@ jobs:
       - name: Rust libraries.
         if: steps.cache-tdesktop-rust.outputs.cache-hit != 'true'
         run: |
+          LOG_FILE="$LibrariesPath/rust_libraries.log"
+          : > "$LOG_FILE"
+          exec > >(tee -a "$LOG_FILE") 2>&1
+          trap 'ec=$?; tail_msg=$(tail -n 20 "$LOG_FILE" | tr "\r\n" "  "); echo "::error::Rust libraries failed (exit=$ec): $tail_msg"' ERR
           set -ex
           cd "$LibrariesPath"
 
@@ -366,6 +370,7 @@ jobs:
         with:
           name: cmake-error-logs
           path: |
+            ${{ env.LibrariesPath }}/rust_libraries.log
             ${{ env.REPO_NAME }}/build/CMakeFiles/CMakeOutput.log
             ${{ env.REPO_NAME }}/build/CMakeFiles/CMakeError.log
           retention-days: 7
