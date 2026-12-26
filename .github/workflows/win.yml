@@ -398,7 +398,7 @@ jobs:
             ## 🚀 Telegram Desktop Boost 极速增强版 (基于官方 v7.5.4)
             * **构建分支**: `${{ github.ref_name }}`
             * **提交哈希**: `${{ github.sha }}`
-            * **同步底层**: 同步官方 Telegram Desktop `v7.5.4`（修复长连接断开后聊天记录不同步 / `getDifference` 丢失与睡眠恢复重连问题）
+            * **同步底层**: 同步官方 Telegram Desktop `v7.5.4`，并新增 **`Api::Updates` 断流自愈看门狗**（修复代理/NAT 长连接静默断流、`updates.differenceTooLong` 死锁及唤醒后手机与电脑消息不同步问题）
 
             ### 🌟 核心功能特性与开关位置
 

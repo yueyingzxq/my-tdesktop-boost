@@ -92,10 +92,16 @@ constexpr auto kChannelGetDifferenceLimit = 100;
 constexpr auto kWaitForChannelGetDifference = crl::time(1000);
 
 // If nothing is received in 1 min we ping.
-constexpr auto kNoUpdatesTimeout = 60 * 1000;
+constexpr auto kNoUpdatesTimeout = 60 * crl::time(1000);
 
 // If nothing is received in 1 min when was a sleepmode we ping.
 constexpr auto kNoUpdatesAfterSleepTimeout = 60 * crl::time(1000);
+
+// Fallback getDifference when push updates stop arriving behind a proxy/NAT.
+constexpr auto kNoUpdatesSyncTimeout = 90 * crl::time(1000);
+constexpr auto kNoUpdatesIdleSyncTimeout = 180 * crl::time(1000);
+constexpr auto kFocusSyncTimeout = 15 * crl::time(1000);
+constexpr auto kDifferenceRequestTimeout = 45 * crl::time(1000);
 
 enum class DataIsLoadedResult {
 	NotLoaded = 0,
@@ -261,7 +267,7 @@ bool HasForceLogoutNotification(const MTPUpdates &updates) {
 
 Updates::Updates(not_null<Main::Session*> session)
 : _session(session)
-, _noUpdatesTimer([=] { sendPing(); })
+, _noUpdatesTimer([=] { onNoUpdatesTimeout(); })
 , _onlineTimer([=] { updateOnline(); })
 , _ptsWaiter(this)
 , _byPtsTimer([=] { getDifferenceByPts(); })
@@ -270,6 +276,7 @@ Updates::Updates(not_null<Main::Session*> session)
 , _failDifferenceTimer([=] { getDifferenceAfterFail(); })
 , _idleFinishTimer([=] { checkIdleFinish(); }) {
 	_ptsWaiter.setRequesting(true);
+	_requestingStartedAt = crl::now();
 
 	session->account().mtpUpdates(
 	) | rpl::on_next([=](const MTPUpdates &updates) {
@@ -281,10 +288,7 @@ Updates::Updates(not_null<Main::Session*> session)
 		mtpNewSessionCreated();
 	}, _lifetime);
 
-	api().request(MTPupdates_GetState(
-	)).done([=](const MTPupdates_State &result) {
-		stateDone(result);
-	}).send();
+	requestState();
 
 	using namespace rpl::mappers;
 	session->changes().peerUpdates(
@@ -317,14 +321,92 @@ ApiWrap &Updates::api() const {
 	return _session->api();
 }
 
+void Updates::requestState() {
+	if (_stateRequestId) {
+		return;
+	}
+	_ptsWaiter.setRequesting(true);
+	_requestingStartedAt = crl::now();
+	_stateRequestId = api().request(MTPupdates_GetState(
+	)).done([=](const MTPupdates_State &result) {
+		_stateRequestId = 0;
+		stateDone(result);
+	}).fail([=](const MTP::Error &error) {
+		_stateRequestId = 0;
+		_requestingStartedAt = 0;
+		differenceFail(error);
+	}).send();
+}
+
+void Updates::recoverIfRequestingHung(crl::time now) {
+	if (!requestingDifference()
+		|| _failDifferenceTimer.isActive()
+		|| !_requestingStartedAt
+		|| (now - _requestingStartedAt < kDifferenceRequestTimeout)) {
+		return;
+	}
+	LOG(("Updates Warning: getDifference/getState hung for %1ms, recovering."
+		).arg(now - _requestingStartedAt));
+	if (const auto id = base::take(_differenceRequestId)) {
+		api().request(id).cancel();
+	}
+	if (const auto id = base::take(_stateRequestId)) {
+		api().request(id).cancel();
+	}
+	_requestingStartedAt = 0;
+	_ptsWaiter.setRequesting(false);
+	if (_updatesDate > 0) {
+		getDifference();
+	} else {
+		requestState();
+	}
+}
+
+void Updates::onNoUpdatesTimeout() {
+	const auto now = crl::now();
+	recoverIfRequestingHung(now);
+	_noUpdatesTimer.callOnce(kNoUpdatesTimeout);
+	sendPing();
+
+	if (_updatesDate > 0 && !requestingDifference()) {
+		const auto syncInterval = isIdle()
+			? kNoUpdatesIdleSyncTimeout
+			: kNoUpdatesSyncTimeout;
+		if (!_lastSyncOrPushTime
+			|| (now - _lastSyncOrPushTime >= syncInterval)) {
+			getDifference();
+		}
+	}
+}
+
 void Updates::checkLastUpdate(bool afterSleep) {
 	const auto now = crl::now();
+	recoverIfRequestingHung(now);
+	if (!_noUpdatesTimer.isActive() && !requestingDifference()) {
+		_noUpdatesTimer.callOnce(kNoUpdatesTimeout);
+	}
 	const auto skip = afterSleep
 		? kNoUpdatesAfterSleepTimeout
 		: kNoUpdatesTimeout;
-	if (_lastUpdateTime && now > _lastUpdateTime + skip) {
+	const auto needFocusSync = afterSleep
+		|| (_lastSyncOrPushTime && now > _lastSyncOrPushTime + kFocusSyncTimeout);
+	if ((_lastUpdateTime && now > _lastUpdateTime + skip) || needFocusSync) {
 		_lastUpdateTime = now;
 		sendPing();
+	}
+	if (needFocusSync && _updatesDate > 0 && !requestingDifference()) {
+		getDifference();
+	}
+	if (afterSleep) {
+		for (const auto &[key, active] : _activeChats) {
+			if (const auto channel = active.peer ? active.peer->asChannel() : nullptr) {
+				if (channel->ptsInited() && !channel->ptsRequesting()) {
+					getChannelDifference(
+						channel,
+						ChannelDifferenceRequest::PtsGapOrShortPoll);
+				}
+			}
+		}
 	}
 }
 
@@ -549,7 +631,10 @@ void Updates::stateDone(const MTPupdates_State &state) {
 	const auto &d = state.c_updates_state();
 	setState(d.vpts().v, d.vdate().v, d.vqts().v, d.vseq().v);
 
-	_lastUpdateTime = crl::now();
+	const auto now = crl::now();
+	_lastUpdateTime = now;
+	_lastSyncOrPushTime = now;
+	_requestingStartedAt = 0;
 	_noUpdatesTimer.callOnce(kNoUpdatesTimeout);
 	_ptsWaiter.setRequesting(false);
 
@@ -578,13 +663,17 @@ void Updates::stateDone(const MTPupdates_State &state) {
 
 void Updates::differenceDone(const MTPupdates_Difference &result) {
 	_failDifferenceTimeout = 1;
+	_differenceRequestId = 0;
+	_requestingStartedAt = 0;
 
 	switch (result.type()) {
 	case mtpc_updates_differenceEmpty: {
 		const auto &d = result.c_updates_differenceEmpty();
 		setState(_ptsWaiter.current(), d.vdate().v, _updatesQts, d.vseq().v);
 
-		_lastUpdateTime = crl::now();
+		const auto now = crl::now();
+		_lastUpdateTime = now;
+		_lastSyncOrPushTime = now;
 		_noUpdatesTimer.callOnce(kNoUpdatesTimeout);
 
 		_ptsWaiter.setRequesting(false);
@@ -620,7 +709,16 @@ void Updates::differenceDone(const MTPupdates_Difference &result) {
 		stateDone(d.vstate());
 	} break;
 	case mtpc_updates_differenceTooLong: {
-		LOG(("API Error: updates.differenceTooLong is not supported by Telegram Desktop!"));
+		const auto &d = result.c_updates_differenceTooLong();
+		LOG(("API Error: updates.differenceTooLong (pts=%1), resetting state."
+			).arg(d.vpts().v));
+		_ptsWaiter.init(d.vpts().v);
+		_ptsWaiter.setRequesting(false);
+		const auto now = crl::now();
+		_lastUpdateTime = now;
+		_lastSyncOrPushTime = now;
+		_noUpdatesTimer.callOnce(kNoUpdatesTimeout);
+		requestState();
 	} break;
 	};
 }
@@ -735,6 +833,11 @@ void Updates::differenceFail(const MTP::Error &error) {
 		QString::number(error.code()),
 		error.type(),
 		error.description()));
+	_differenceRequestId = 0;
+	_requestingStartedAt = 0;
+	if (!_noUpdatesTimer.isActive()) {
+		_noUpdatesTimer.callOnce(kNoUpdatesTimeout);
+	}
 	failDifferenceStartTimerFor(nullptr);
 }
 
@@ -772,10 +875,15 @@ void Updates::getDifferenceAfterFail() {
 			wait = _getDifferenceTimeAfterFail - now;
 		} else {
 			_ptsWaiter.setRequesting(false);
+			_requestingStartedAt = 0;
 			MTP_LOG(0, ("getDifference "
 				"{ force - after get difference failed }%1"
 				).arg(_session->mtp().isTestMode() ? " TESTMODE" : ""));
-			getDifference();
+			if (_updatesDate > 0) {
+				getDifference();
+			} else {
+				requestState();
+			}
 		}
 	}
 	for (auto i = _whenGetDiffAfterFail.begin(); i != _whenGetDiffAfterFail.cend();) {
@@ -801,6 +909,10 @@ void Updates::getDifference() {
 	if (requestingDifference()) {
 		return;
 	}
+	if (_updatesDate <= 0 && !_ptsWaiter.inited()) {
+		requestState();
+		return;
+	}
 
 	_bySeqUpdates.clear();
 	_bySeqTimer.cancel();
@@ -809,8 +921,9 @@ void Updates::getDifference() {
 	_getDifferenceTimeAfterFail = 0;
 
 	_ptsWaiter.setRequesting(true);
+	_requestingStartedAt = crl::now();
 
-	api().request(MTPupdates_GetDifference(
+	_differenceRequestId = api().request(MTPupdates_GetDifference(
 		MTP_flags(0),
 		MTP_int(_ptsWaiter.current()),
 		MTPint(), // pts_limit
@@ -1003,7 +1116,9 @@ void Updates::mtpNewSessionCreated() {
 
 void Updates::mtpUpdateReceived(const MTPUpdates &updates) {
 	Core::App().checkAutoLock();
-	_lastUpdateTime = crl::now();
+	const auto now = crl::now();
+	_lastUpdateTime = now;
+	_lastSyncOrPushTime = now;
 	_noUpdatesTimer.callOnce(kNoUpdatesTimeout);
 	if (!requestingDifference()
 		|| HasForceLogoutNotification(updates)) {

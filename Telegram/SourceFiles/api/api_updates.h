@@ -103,6 +103,9 @@ private:
 
 	void updateOnline(crl::time lastNonIdleTime, bool gotOtherOffline);
 	void sendPing();
+	void onNoUpdatesTimeout();
+	void requestState();
+	void recoverIfRequestingHung(crl::time now);
 	void getDifferenceByPts();
 	void getDifferenceAfterFail();
 
@@ -213,6 +216,10 @@ private:
 		mtpRequestId> _rangeDifferenceRequests;
 
 	crl::time _lastUpdateTime = 0;
+	crl::time _lastSyncOrPushTime = 0;
+	crl::time _requestingStartedAt = 0;
+	mtpRequestId _stateRequestId = 0;
+	mtpRequestId _differenceRequestId = 0;
 	bool _handlingChannelDifference = false;
 
 	base::flat_map<int, ActiveChatTracker> _activeChats;
