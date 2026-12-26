@@ -59,7 +59,7 @@ jobs:
 
   macos:
     name: MacOS
-    runs-on: macos-15
+    runs-on: macos-latest
     permissions:
       contents: write
 
