@@ -73,17 +73,17 @@ jobs:
       CMAKE_GENERATOR: "Ninja"
       CMAKE_BUILD_TYPE: "Debug"
       CMAKE_BUILD_PARALLEL_LEVEL: ""
-      CMAKE_PREFIX_PATH: "/opt/homebrew/opt/ffmpeg@6:/opt/homebrew/opt/openal-soft:/opt/homebrew/opt/dav1d:/opt/homebrew/opt/xxhash"
+      CMAKE_PREFIX_PATH: "/opt/homebrew/opt/ffmpeg@6:/opt/homebrew/opt/openal-soft:/opt/homebrew/opt/dav1d:/opt/homebrew/opt/xxhash:/opt/homebrew/opt/openssl"
       TDE2E: "51743dfd01dff6179e2d8f7095729caa4e2222e9"
       TLOTTIE: "92df98dc209bc39b1e567ec74a8c86a0af5239de"
-      WALLET_ENGINE: "e59e0d89d7ee90c388bf36e3334c51b276f396697"
+      WALLET_ENGINE: "e59e0d89d7ee90c388bf36e3334c5b276f396697"
       TINYASR: "bd8e59900de75a18ce1dc0041d6afb703a53c117"
       TINYLID: "dc720ee2289ff0cbf5959a888294be1b928ac072"
       TMATH: "07d318749f99f6fb876d94191fb816595eb32eb3"
       TMARKDOWN: "dd7cf4866be733acc1e22becc257143f4720c198"
       RUST_PATCHES: "cd9c2782daac50d674a02c696dae4d257a1ea4b2"
       WEBRTC: "b0f60203a4348eb4062346a18276170a499f9234"
-      RNNOISE: "d8ea2b0"
+      RNNOISE: "d8ea2b0ec6a88f8a68d6904d75e33b4f09cb2987"
       RUST_TOOLCHAIN: "1.96.1"
       CARGO_INCREMENTAL: "0"
       UPLOAD_ARTIFACT: "true"
@@ -282,11 +282,17 @@ jobs:
       - name: RNNoise.
         if: steps.cache-rnnoise.outputs.cache-hit != 'true'
         run: |
+          LOG_FILE="$LibrariesPath/rnnoise.log"
+          : > "$LOG_FILE"
+          exec > >(tee -a "$LOG_FILE") 2>&1
+          trap 'ec=$?; tail_msg=$(tail -n 20 "$LOG_FILE" | tr "\r\n" "  "); echo "::error::RNNoise failed (exit=$ec): $tail_msg"' ERR
+          set -ex
           cd $LibrariesPath
 
+          rm -rf rnnoise
           git init rnnoise
           cd rnnoise
-          git remote add origin $GIT/xiph/rnnoise.git
+          git remote add origin $GIT/desktop-app/rnnoise.git
           git fetch --depth=1 origin $RNNOISE
           git reset --hard FETCH_HEAD
           ./autogen.sh
@@ -303,8 +309,14 @@ jobs:
       - name: WebRTC.
         if: steps.cache-webrtc.outputs.cache-hit != 'true'
         run: |
+          LOG_FILE="$LibrariesPath/webrtc.log"
+          : > "$LOG_FILE"
+          exec > >(tee -a "$LOG_FILE") 2>&1
+          trap 'ec=$?; tail_msg=$(tail -n 20 "$LOG_FILE" | tr "\r\n" "  "); echo "::error::WebRTC failed (exit=$ec): $tail_msg"' ERR
+          set -ex
           cd $LibrariesPath
 
+          rm -rf tg_owt
           git init tg_owt
           cd tg_owt
           git remote add origin $GIT/desktop-app/tg_owt.git
@@ -327,8 +339,14 @@ jobs:
       - name: TDE2E.
         if: steps.cache-tde2e.outputs.cache-hit != 'true'
         run: |
+          LOG_FILE="$LibrariesPath/tde2e.log"
+          : > "$LOG_FILE"
+          exec > >(tee -a "$LOG_FILE") 2>&1
+          trap 'ec=$?; tail_msg=$(tail -n 20 "$LOG_FILE" | tr "\r\n" "  "); echo "::error::TDE2E failed (exit=$ec): $tail_msg"' ERR
+          set -ex
           cd $LibrariesPath
 
+          rm -rf tde2e
           git init tde2e
           cd tde2e
           git remote add origin $GIT/tdlib/td.git
@@ -342,6 +360,11 @@ jobs:
       - name: Telegram Desktop build.
         if: env.ONLY_CACHE == 'false'
         run: |
+          LOG_FILE="$LibrariesPath/telegram_build.log"
+          : > "$LOG_FILE"
+          exec > >(tee -a "$LOG_FILE") 2>&1
+          trap 'ec=$?; tail_msg=$(tail -n 25 "$LOG_FILE" | tr "\r\n" "  "); echo "::error::Telegram Desktop build failed (exit=$ec): $tail_msg"' ERR
+          set -ex
           cd $REPO_NAME
           export CMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH$(find $LibrariesPath/local -mindepth 1 -maxdepth 1 -type d -exec printf ':%s' {} +)"
 
